@@ -9,7 +9,8 @@ BG := bash infra/run_bg.sh
 
 .PHONY: help bootstrap check-env verify-llama smoke-embed smoke-vllm smoke lock test \
         universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline \
-        edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample
+        edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample \
+        labels sue baselines
 
 help:  ## 列出所有目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -80,6 +81,16 @@ ingest-report:  ## [Pod] 接入报告与判定门 A → results/edgar/ingest_rep
 
 dev-sample:  ## [Pod] 约 300 份分层开发样本 → dev_sample_edgar（已有时退出）
 	$(PY) infra/make_dev_sample.py
+
+# ---------------------------------------------------------------- 标签与无文本基线（E3，按此顺序）
+labels:  ## [Pod] Qlib → 事件窗口标签与每日收益（已有产物时退出）
+	$(PY) -m models.labels
+
+sue:  ## [Pod] companyfacts 的 EPS → 时间序列 SUE（在 market-cap 之后；已有产物时退出）
+	$(PY) -m data.sue
+
+baselines:  ## [Pod] car01、SUE、公告前收益的事件研究，全样本 → results/edgar/baselines/
+	$(PY) -m analysis.event_study --signal car01 sue pre_20_2 --period full
 
 # ---------------------------------------------------------------- 通用
 test:  ## [Mac/Pod] 单元测试
