@@ -47,7 +47,7 @@ v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这�
 
 - 卷上的 v1 目录只读，任何产物都写 v2 的新目录（对照表在 `docs/plan.md` 5.6 节）；`tests/test_paths.py` 检查配置、脚本和代码里没有 v1 路径。
 - 只向 `edgar-pead` 推送；不向 `main` 推送，不移动或删除标签 `v1-fnspid`，不强制推送。
-- 主规格写入 `docs/prereg.md` 并提交之前，不得在确认期（事件日 2024-01-01 起）计算任何文本信号对漂移的结果。
+- 主规格写入 `docs/prereg.md` 并提交之前，不得在确认期（事件日 2024-01-01 起）计算任何文本信号对漂移的结果。确认期只从 `make confirm`、`make confirm-secondary` 进；`make prereg-freeze` 只在用户确认主规格之后运行。
 - 判定门阈值、主规格选择规则、样本分段、标签定义不要自行修改；到了 `docs/plan.md` 2.3 节列出的情形就停下汇报。
 - 仓库是公开的：不提交密钥和邮箱。SEC 请求的 User-Agent 从环境变量 `SEC_USER_AGENT` 读取。
 
