@@ -8,7 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from common import ROOT
-from news.schema import NEWS_CLEAN, PRED, STANDARD_NEWS, check_schema
+from filings.schema import NEWS_CLEAN, PRED, STANDARD_NEWS, check_schema
 
 SAMPLE_DIRS = [ROOT / "dev_data", Path("/workspace/data/dev_sample")]
 

@@ -14,4 +14,4 @@ def test_paths_yaml_has_interface_files():
 
 
 def test_packages_importable():
-    import analysis, data, models, news, qlib_ext, text  # noqa: F401
+    import analysis, data, filings, models, qlib_ext, text  # noqa: F401

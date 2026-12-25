@@ -2,7 +2,7 @@
 import numpy as np
 import polars as pl
 
-from news.align import feature_days, next_trading_days, to_et
+from filings.align import feature_days, next_trading_days, to_et
 
 CAL = np.array(["2024-01-10", "2024-01-11", "2024-01-12", "2024-01-16", "2024-01-17", "2024-01-18"], dtype="datetime64[D]")
 D = np.datetime64

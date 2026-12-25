@@ -3,14 +3,14 @@
 流程（各步剔除数写进 results/news/news_clean_report.md）：
  1. 读标准新闻表 paths.news.embed_candidates（接口文件 0，任何数据源的解析器都产出它）；ticker 已是成分股表写法。
  2. 时间：second 精度 ts_utc → 美东 ts_et；day 精度直接取日历日期（00:00:00 UTC 只是占位，不做时区转换）；time_precision = second / day。
- 3. 对齐：主口径 feature_day（9:00 ET，day 精度按 23:59:59）与 feature_day_1600（news/align.py）；日历来自 SPY 交易日
+ 3. 对齐：主口径 feature_day（9:00 ET，day 精度按 23:59:59）与 feature_day_1600（filings/align.py）；日历来自 SPY 交易日
     （开发期；最终换 Qlib D.calendar()）。越界（日历首日前 / 末日后）剔除。
  4. 长度：有正文的记录正文不在 [100, 100000] 字符内剔除。
  5. 近似重复：同一股票、前 5 个交易日内词袋余弦 >= 0.8 的后一条剔除。
  6. in_sp500：feature_day 落在该 ticker 的成分股区间内。
  0. 日期修正（DATE_FIXES=True，依据 results/news/tz_check_conclusions.md）：Benzinga 有时刻记录 +8 小时（FNSPID 标注的 "UTC" 实为 UTC−8）；
     剔除 nasdaq.com 的全部有时刻记录与 2023-11-30..2023-12-16 的记录（最后一次抓取按抓取期打标）；nasdaq.com 日期取 max(FNSPID 日期, URL 日期)。
-输出列（news/schema.py NEWS_CLEAN）：news_id, ticker, ts_et, time_precision, title, body, has_body, body_chars, url, source, dataset, source_file,
+输出列（filings/schema.py NEWS_CLEAN）：news_id, ticker, ts_et, time_precision, title, body, has_body, body_chars, url, source, dataset, source_file,
 date_fix, feature_day, feature_day_1600, in_sp500。
 面板：(feature_day, ticker) → news_cnt, n_timed, n_body, in_sp500。
 运行：make news-clean（Pod，几分钟）。
@@ -27,8 +27,8 @@ import numpy as np
 import polars as pl
 
 from common import ROOT, load_paths, ncpu
-from news.align import feature_days, load_calendar_from_prices, to_et
-from news.filters import MAX_CHARS, MIN_CHARS, THRESHOLD, WINDOW, near_duplicates_by_group
+from filings.align import feature_days, load_calendar_from_prices, to_et
+from filings.filters import MAX_CHARS, MIN_CHARS, THRESHOLD, WINDOW, near_duplicates_by_group
 
 
 DATE_FIXES = True

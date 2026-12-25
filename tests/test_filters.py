@@ -1,4 +1,4 @@
-from news.filters import body_length_ok, bow, cosine, near_duplicates, near_duplicates_by_group
+from filings.filters import body_length_ok, bow, cosine, near_duplicates, near_duplicates_by_group
 
 
 def test_body_length():
