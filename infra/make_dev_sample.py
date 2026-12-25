@@ -32,6 +32,8 @@ N_RANDOM, N_MULTI, N_CAND, N_TZ = 15_000, 1_000, 5_000, 100
 
 
 def main() -> None:
+    # C3 改为产出 dev_sample_edgar；在那之前停用：下面的 rmtree 会删掉 v1 的开发样本
+    raise SystemExit("infra/make_dev_sample.py: disabled until it is rewritten in C3 (docs/plan.md)")
     paths = load_paths()
     out = Path(paths["workspace"]) / "data" / "dev_sample"
     if out.exists():

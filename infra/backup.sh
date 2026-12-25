@@ -3,6 +3,8 @@
 # 给了 rclone remote（如 r2:llm-news-alpha）就再 rclone copy 上去。全维嵌入（15 GB）与聚合（14 GB）不备份：由脚本可重算。
 # 用法：bash infra/backup.sh [remote:bucket]
 set -euo pipefail
+# 备份清单在 C7 改成 v2 产物；在那之前停用，避免读写 v1 目录（docs/plan.md C1 第 7 条）。
+echo "infra/backup.sh: disabled until it is rewritten in C7 (docs/plan.md)" >&2; exit 1
 cd /workspace/repo
 REMOTE=${1:-}
 DS=$(/workspace/venv-main/bin/python -c "from common import load_paths; print(load_paths()['dataset'])")
