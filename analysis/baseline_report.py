@@ -30,6 +30,16 @@ def latest_recorder(exp_name: str, rid: str | None):
     return sorted(recs, key=lambda r: r.info["end_time"] or "")[-1]
 
 
+def ic_by_year(ic: pd.Series, ric: pd.Series) -> pd.DataFrame:
+    """日度 IC、Rank IC 的分年均值，外加 2020–2023 一行（与 v1 的测试期相同，用来对比）。"""
+    d = pd.DataFrame({"IC": ic, "Rank IC": ric}).dropna()
+    out = d.groupby(d.index.year).agg(["mean", "size"])
+    out = pd.DataFrame({"IC": out[("IC", "mean")], "Rank IC": out[("Rank IC", "mean")], "days": out[("IC", "size")]})
+    v1 = d[(d.index >= "2020-01-01") & (d.index <= "2023-12-31")]
+    out.loc["2020-2023"] = [v1["IC"].mean(), v1["Rank IC"].mean(), len(v1)]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--exp", default="baseline_alpha158_lgb")
@@ -47,6 +57,7 @@ def main() -> None:
     out = ROOT / paths["results"] / "baseline"; out.mkdir(parents=True, exist_ok=True)
 
     ic = {k: round(float(v), 4) for k, v in metrics.items() if k in ("IC", "ICIR", "Rank IC", "Rank ICIR")}
+    yearly = ic_by_year(rec.load_object("sig_analysis/ic.pkl"), rec.load_object("sig_analysis/ric.pkl"))
     pa = port["risk"] if isinstance(port, pd.DataFrame) and "risk" in port.columns else port
     rows = {"/".join(map(str, idx)) if isinstance(idx, tuple) else str(idx): round(float(v), 4) for idx, v in pa.items()}
     ret, bench = report["return"], report["bench"]
@@ -69,10 +80,13 @@ def main() -> None:
     md += [f"| {k} | {v} |" for k, v in rows.items()]
     md += ["", "## 按年（收益为日收益简单求和）", "", "| 年 | 组合 | SPY | 超额（扣费） | 日均换手 |", "| --- | ---: | ---: | ---: | ---: |"]
     md += [f"| {y} | {r.portfolio:.2%} | {r.SPY:.2%} | {r.excess_after_cost:.2%} | {r.turnover:.3f} |" for y, r in by_year.iterrows()]
+    md += ["", "## 分年 IC（日均）", "", "| 年 | IC | Rank IC | 天数 |", "| --- | ---: | ---: | ---: |"]
+    md += [f"| {y} | {r['IC']:+.4f} | {r['Rank IC']:+.4f} | {int(r['days'])} |" for y, r in yearly.iterrows()]
     md += ["", f"![cum]({args.exp}_cum_return.png)"]
     (out / f"{args.exp}.md").write_text("\n".join(md) + "\n")
     (out / f"{args.exp}.json").write_text(json.dumps({"recorder": rec.id, "metrics": {k: float(v) for k, v in metrics.items()},
-                                                      "port_analysis": rows, "by_year": by_year.reset_index().to_dict("records")},
+                                                      "port_analysis": rows, "by_year": by_year.reset_index().to_dict("records"),
+                                                      "ic_by_year": {str(y): {k: float(v) for k, v in r.items()} for y, r in yearly.iterrows()}},
                                                      indent=2, default=str) + "\n")
     print("\n".join(md))
 

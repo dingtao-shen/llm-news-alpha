@@ -581,11 +581,12 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
    - （已由 `make seed-v2` 完成）把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；来源是历史价格包的 79 只不复制，由 `make prices-fill` 重新生成：v1 只保留离开成分股后 10 天的价格，`drift_2_60` 需要 61 个交易日；
    - `make prices`：在市股票整段重下，逐只核对后替换（会覆盖 `prices_v2` 里的已有文件，运行前先问用户）；
    - 用 `_meta/failed.csv` 找出其实只是改名的代码（例如 UTX → RTX），逐条查证后补进 `ticker_aliases.yaml`，再跑一次；
+   - 核对价格归属：与历史价格包比日收益，看价格的起点，看覆盖率报告里“日成交额过低”的名单。查明旧文件属于别的公司时，写对别名后用 `python -m data.download_prices --refresh --tickers <代码> --replace` 替换；
    - `make prices-fill`：yfinance 拿不到的用历史价格包补。
 4. `make qlib-dump`：重建 Qlib 数据与交易日历，含 SPY。
 5. `make cik-map`：生成映射与覆盖率报告；对未映射且有价格的成分股逐个查 EDGAR 补进 `cik_overrides.yaml`，每条通过校验函数。报告列出的"CIK 在区间内变化过的代码"逐只核对价格归属，补进 `price_valid_from.yaml`。
-6. `make market-cap`：companyfacts 重新拉取到 `sec_v2`，重算市值（读第 5 步的映射）。
-7. `make qlib-baseline`：Alpha158 + LightGBM 基线在延长后的样本上重跑并冻结。
+6. `make market-cap`：companyfacts 重新拉取到 `sec_v2`，重算市值（读第 5 步的映射）。然后 `make data-coverage`：逐年的价格与市值覆盖率，分母是成分股-交易日。
+7. `make qlib-baseline`：Alpha158 + LightGBM 基线在延长后的样本上重跑并冻结；`python -m analysis.baseline_report` 写报告和分年 IC。
 
 - 验收：
   - 2015–2026 的价格与市值覆盖率报告，含 2024–2026 年退市股票的缺口名单；
@@ -994,3 +995,13 @@ C5 分两次交付：前五项（嵌入、词袋、聚合、Ridge、PCA）和 C4
 - Wu, Akin, Martineau, Grégoire, Veneris (2025), <https://arxiv.org/pdf/2509.24254v2>
 - ChronoBERT 模型卡：<https://huggingface.co/manelalab/chrono-bert-v1-20221231/raw/main/README.md>
 - 仓库 `dingtao-shen/llm-news-alpha`（`main`，提交 `dbef1f2`）：`README.md`、`CLAUDE.md`、`Makefile`、`paths.yaml`、`docs/worklog.md` 及各模块源码；`results/prices/` 的覆盖率报告
+
+### E1 执行时与正文不同的地方（2026-12-25）
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| E1 第 3 步 | 重下时的新旧比对之外，加做归属审查；`download_prices` 加 `--replace`，覆盖率报告加成交额下限的提示 | Yahoo 的 PARA 现在是 Parabolic Technologies、BBT 是 Beacon Financial。v1 的旧文件本身就是错的，新旧自然一致，比对拦不住 |
+| E1 第 3 步 | 别名除了改名，也收控股公司重组和 1 换 1 换股（PX → LIN、HFC → DINO、MYL → VTRS、CBS/VIAC/PARA → SKYD、CCE → CCEP） | Yahoo 的历史是连续的；当年的 CIK 另写在 `cik_overrides.yaml` |
+| E1 第 5 步 | `share_classes.yaml` 加 KORS → CPRI | 上游成分股表把 Michael Kors 改名前后的两个代码在 2016-01 至 2018-09 重复列出，不处理会把一份财报算成两个事件 |
+| E1 验收 | 新增 `make data-coverage` | 原有报告的分母是股票数或有价格的股票-日，看不出每年缺多少成分股-日 |
+| E1 验收 | 基线与 v1 的差异用教科书因子核对，见 `results/baseline/baseline_vs_v1.md` | LightGBM 在第 1 轮（v1 是第 5 轮）就早停，它的 IC 是噪声，不能用来检验数据 |

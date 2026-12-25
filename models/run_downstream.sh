@@ -36,7 +36,7 @@ say "stage $stage on $(git rev-parse HEAD)"
 
 case "$stage" in
   e1a) run prices-fill; once "$(at qlib_dir)/features" qlib-dump; run cik-map ;;
-  e1b) once "$(at market_cap)" market-cap; run qlib-baseline ;;
+  e1b) once "$(at market_cap)" market-cap; run data-coverage; run qlib-baseline ;;
   e2a) once "$(at filings.index)" edgar-index; run edgar-download; once "$(at filings.docs)" edgar-parse ;;
   e2b) once "$(at filings.events)" events; run ts-check; run ingest-report ;;
   e3)  once "$(at labels)" labels; once "$(at sue)" sue; run baselines ;;

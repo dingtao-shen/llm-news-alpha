@@ -8,7 +8,7 @@ VLLM_PY ?= /workspace/venv-vllm/bin/python
 BG := bash infra/run_bg.sh
 
 .PHONY: help bootstrap check-env verify-llama smoke-embed smoke-vllm smoke lock test \
-        universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline \
+        universe prices prices-fill qlib-dump cik-map market-cap data-coverage qlib-baseline \
         edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample \
         labels sue baselines \
         embed-all bow aggregate ridge-all \
@@ -72,6 +72,9 @@ cik-map:  ## [Pod] E1 · 后台：成分股区间 → CIK，校验并写覆盖�
 
 market-cap:  ## [Pod] E1 · 后台：SEC 股数 × 价格 → 市值与成交额代理（先跑 cik-map）
 	$(BG) market-cap $(PY) -m data.market_cap
+
+data-coverage:  ## [Pod] E1 · 价格与市值的逐年覆盖率（成分股-日），在 market-cap 之后
+	$(PY) -m data.coverage
 
 qlib-baseline:  ## [Pod] E1 · 后台：qrun Alpha158（无 VWAP）+ LightGBM 基线，结果在 mlruns
 	$(BG) qlib-baseline /workspace/venv-main/bin/qrun configs/baseline_alpha158.yaml

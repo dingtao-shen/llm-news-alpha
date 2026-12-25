@@ -37,7 +37,7 @@ results/    小表格与图
 | E0 运行清单 | `make check-env`，`make run-manifest` |
 | E1 数据底座 | `make seed-v2 ARCHIVE=… LM=… PRICES=…`（完整命令见计划 E1）→ `make universe` → `make prices`（后台）→ 查证改名的代码，补 `data/ticker_aliases.yaml` |
 | | `make stage STAGE=e1a`（后台）：补价、Qlib、CIK 映射 → 补 `data/cik_overrides.yaml`，重跑 `make cik-map`（后台） |
-| | `make stage STAGE=e1b`（后台）：市值、Alpha158 基线 |
+| | `make stage STAGE=e1b`（后台）：市值、逐年覆盖率、Alpha158 基线 |
 | E2 EDGAR 接入 | `make stage STAGE=e2a`（后台，约 2–3 小时）：索引、下载、解析 → 人工核对 100 份，定稿 `configs/event_rules.yaml` |
 | | `make stage STAGE=e2b`（后台）：事件表、时间戳校验、接入报告 → **停：判定门 A** |
 | E3 无文本基线 | `make stage STAGE=e3`（后台）：标签、SUE、基线事件研究 |

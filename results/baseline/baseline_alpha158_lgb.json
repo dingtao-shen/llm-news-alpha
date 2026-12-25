@@ -1,66 +1,129 @@
 {
-  "recorder": "085a90c7cd6b4f35919982d0429c8993",
+  "recorder": "22ea5e5450b14fe68e3faa11f615d212",
   "metrics": {
     "1day.pos": 0.0,
     "1day.pa": 0.0,
     "1day.ffr": 1.0,
-    "1day.excess_return_with_cost.max_drawdown": -0.3747913468420724,
-    "1day.excess_return_with_cost.information_ratio": -0.039470650676114154,
-    "1day.excess_return_with_cost.annualized_return": -0.006473119618802168,
-    "1day.excess_return_with_cost.std": 0.010630430884802465,
-    "1day.excess_return_with_cost.mean": -2.7197981591605748e-05,
-    "1day.excess_return_without_cost.max_drawdown": -0.3696042865053416,
-    "1day.excess_return_without_cost.information_ratio": 0.0256800773173234,
-    "1day.excess_return_without_cost.annualized_return": 0.00421144139858793,
-    "1day.excess_return_without_cost.std": 0.010630310658157168,
-    "1day.excess_return_without_cost.mean": 1.769513192684004e-05,
-    "Rank ICIR": 0.05390176466483327,
-    "Rank IC": 0.005828611301168372,
-    "ICIR": 0.05488556537445757,
-    "IC": 0.006621839245263934,
-    "l2.valid": 0.9983539062821783,
-    "l2.train": 0.9886664987436422
+    "1day.excess_return_with_cost.max_drawdown": -0.3374877097587521,
+    "1day.excess_return_with_cost.information_ratio": -0.08312819306444473,
+    "1day.excess_return_with_cost.annualized_return": -0.010034450849771974,
+    "1day.excess_return_with_cost.std": 0.007824503534656278,
+    "1day.excess_return_with_cost.mean": -4.2161558192319215e-05,
+    "1day.excess_return_without_cost.max_drawdown": -0.32400254449239374,
+    "1day.excess_return_without_cost.information_ratio": -0.03434006081714018,
+    "1day.excess_return_without_cost.annualized_return": -0.004145115270067753,
+    "1day.excess_return_without_cost.std": 0.007824328462661748,
+    "1day.excess_return_without_cost.mean": -1.7416450714570393e-05,
+    "Rank ICIR": -0.0026072833215442424,
+    "Rank IC": -0.00024603766277399953,
+    "ICIR": -0.011116541688569874,
+    "IC": -0.0010555533687420225,
+    "l2.valid": 0.9984888749033024,
+    "l2.train": 0.9893403808466423
   },
   "port_analysis": {
-    "excess_return_without_cost/mean": 0.0,
-    "excess_return_without_cost/std": 0.0106,
-    "excess_return_without_cost/annualized_return": 0.0042,
-    "excess_return_without_cost/information_ratio": 0.0257,
-    "excess_return_without_cost/max_drawdown": -0.3696,
+    "excess_return_without_cost/mean": -0.0,
+    "excess_return_without_cost/std": 0.0078,
+    "excess_return_without_cost/annualized_return": -0.0041,
+    "excess_return_without_cost/information_ratio": -0.0343,
+    "excess_return_without_cost/max_drawdown": -0.324,
     "excess_return_with_cost/mean": -0.0,
-    "excess_return_with_cost/std": 0.0106,
-    "excess_return_with_cost/annualized_return": -0.0065,
-    "excess_return_with_cost/information_ratio": -0.0395,
-    "excess_return_with_cost/max_drawdown": -0.3748
+    "excess_return_with_cost/std": 0.0078,
+    "excess_return_with_cost/annualized_return": -0.01,
+    "excess_return_with_cost/information_ratio": -0.0831,
+    "excess_return_with_cost/max_drawdown": -0.3375
   },
   "by_year": [
     {
       "datetime": 2020,
-      "excess_after_cost": -0.0114,
-      "turnover": 0.1231,
-      "portfolio": 0.2107,
+      "excess_after_cost": 0.0216,
+      "turnover": 0.1115,
+      "portfolio": 0.2423,
       "SPY": 0.20659999549388885
     },
     {
       "datetime": 2021,
-      "excess_after_cost": 0.0708,
-      "turnover": 0.0805,
-      "portfolio": 0.3289,
+      "excess_after_cost": 0.0137,
+      "turnover": 0.0384,
+      "portfolio": 0.2666,
       "SPY": 0.24799999594688416
     },
     {
       "datetime": 2022,
-      "excess_after_cost": 0.0274,
-      "turnover": 0.0777,
-      "portfolio": -0.1502,
+      "excess_after_cost": 0.0808,
+      "turnover": 0.0383,
+      "portfolio": -0.1017,
       "SPY": -0.1873999983072281
     },
     {
       "datetime": 2023,
-      "excess_after_cost": -0.1142,
-      "turnover": 0.0775,
-      "portfolio": 0.1216,
+      "excess_after_cost": -0.0107,
+      "turnover": 0.0377,
+      "portfolio": 0.2201,
       "SPY": 0.22609999775886536
+    },
+    {
+      "datetime": 2024,
+      "excess_after_cost": -0.1288,
+      "turnover": 0.039,
+      "portfolio": 0.0936,
+      "SPY": 0.2175000011920929
+    },
+    {
+      "datetime": 2025,
+      "excess_after_cost": -0.1204,
+      "turnover": 0.0404,
+      "portfolio": 0.0547,
+      "SPY": 0.17000000178813934
+    },
+    {
+      "datetime": 2026,
+      "excess_after_cost": 0.0705,
+      "turnover": 0.0398,
+      "portfolio": 0.1581,
+      "SPY": 0.08299999684095383
     }
-  ]
+  ],
+  "ic_by_year": {
+    "2020": {
+      "IC": 0.0028770397078183765,
+      "Rank IC": 0.004540179796599713,
+      "days": 253.0
+    },
+    "2021": {
+      "IC": -0.004723747730265364,
+      "Rank IC": 0.0034639758322759025,
+      "days": 252.0
+    },
+    "2022": {
+      "IC": 0.002536360856045499,
+      "Rank IC": 0.0058907022339316625,
+      "days": 251.0
+    },
+    "2023": {
+      "IC": -0.004804042898733514,
+      "Rank IC": -0.008716076599176989,
+      "days": 250.0
+    },
+    "2024": {
+      "IC": 0.0005481468609833416,
+      "Rank IC": -8.511504879756268e-05,
+      "days": 252.0
+    },
+    "2025": {
+      "IC": -0.0035082869326000586,
+      "Rank IC": -0.00400153661774073,
+      "days": 250.0
+    },
+    "2026": {
+      "IC": -0.0002955456137899555,
+      "Rank IC": -0.003173226125336786,
+      "days": 229.0
+    },
+    "2020-2023": {
+      "IC": -0.0010207530136826853,
+      "Rank IC": 0.0013132549793199355,
+      "days": 1006.0
+    }
+  }
 }
