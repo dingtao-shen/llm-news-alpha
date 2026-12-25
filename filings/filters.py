@@ -1,6 +1,7 @@
-"""模块 2 任务 6（对齐原文）：正文长度过滤、同一股票 5 个交易日内的词袋近似重复过滤。
+"""正文长度检查、同一股票 5 个交易日内的词袋近似重复过滤（后者沿用 v1）。
 
-- 长度：有正文的记录正文字符数不在 [MIN_CHARS, MAX_CHARS] 内的剔除；只有标题的记录不适用。
+- 长度：指解析后的叙述正文（filings/parse_exhibit.py）。下限 500 是判定门 A 的要求；开发样本里主文档最长约 7.8 万字符
+  （整份财务附录），超过上限说明解析出了问题。接入报告按它计数，不在这里剔除事件。
 - 近似重复：按股票分组、按时间排序；每条记录的词袋（标题 + 正文，小写 [a-z0-9]+，去停用词，权重 1 + log(tf)）与同一股票
   在前 WINDOW 个交易日内（含当日）已保留记录的余弦相似度 >= THRESHOLD 时剔除本条（保留更早的那条）。交易日用特征日的日历下标衡量。
   为什么去停用词并取对数词频：原始词频向量在长正文上被 the/of/to 等词主导，不相关文章的余弦也常到 0.8 以上
@@ -15,7 +16,7 @@ import re
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 
-MIN_CHARS, MAX_CHARS = 100, 100_000
+MIN_CHARS, MAX_CHARS = 500, 200_000
 THRESHOLD, WINDOW = 0.8, 5
 _TOKEN = re.compile(r"[a-z0-9]+")
 # 标准英文停用词 + 几乎每篇财经文章都有的样板词
@@ -27,11 +28,8 @@ were what when where which while who whom why will with would you your yours you
 also said says inc corp company stock stocks shares share market year years quarter percent""".split())
 
 
-def body_length_ok(body: str | None) -> bool:
-    if body is None:
-        return True
-    n = len(body.strip())
-    return MIN_CHARS <= n <= MAX_CHARS
+def body_length_ok(body: str) -> bool:
+    return MIN_CHARS <= len(body.strip()) <= MAX_CHARS
 
 
 def bow(text: str) -> tuple[dict[str, float], float]:

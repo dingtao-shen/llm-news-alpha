@@ -8,7 +8,8 @@ VLLM_PY ?= /workspace/venv-vllm/bin/python
 BG := bash infra/run_bg.sh
 
 .PHONY: help bootstrap check-env verify-llama smoke-embed smoke-vllm smoke lock test \
-        universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline
+        universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline \
+        edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample
 
 help:  ## 列出所有目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -49,14 +50,36 @@ prices-fill:  ## [Pod] 用历史价格包补 yfinance 拿不到的股票，写 2
 qlib-dump:  ## [Pod] 价格 CSV → Qlib 二进制，并核对日历（已有产物时退出）
 	$(PY) -m data.qlib_dump
 
-cik-map:  ## [Pod] 后台：成分股区间 → CIK，校验并写覆盖率报告（要 C3 的 SEC 客户端）
+cik-map:  ## [Pod] 后台：成分股区间 → CIK，校验并写覆盖率报告（首次会下载 1.6 GB 的申报历史）
 	$(BG) cik-map $(PY) -m data.cik_map
 
-market-cap:  ## [Pod] 后台：SEC 股数 × 价格 → 市值与成交额代理（先跑 cik-map；要 C3 的 SEC 客户端）
+market-cap:  ## [Pod] 后台：SEC 股数 × 价格 → 市值与成交额代理（先跑 cik-map）
 	$(BG) market-cap $(PY) -m data.market_cap
 
 qlib-baseline:  ## [Pod] 后台：qrun Alpha158（无 VWAP）+ LightGBM 基线，结果在 mlruns
 	$(BG) qlib-baseline /workspace/venv-main/bin/qrun configs/baseline_alpha158.yaml
+
+# ---------------------------------------------------------------- EDGAR 接入（E2，按此顺序；都要环境变量 SEC_USER_AGENT）
+edgar-index:  ## [Pod] 后台：申报历史 → Item 2.02 的 8-K 索引与各公司财季期末日
+	$(BG) edgar-index $(PY) -m filings.sources.edgar8k index
+
+edgar-download:  ## [Pod] 后台：下载附件清单与 EX-99 类 HTML，约 2 小时，可断点续跑
+	$(BG) edgar-download $(PY) -m filings.sources.edgar8k download
+
+edgar-parse:  ## [Pod] 后台：附件 → docs.parquet（已有产物时退出）
+	$(BG) edgar-parse $(PY) -m filings.sources.edgar8k parse
+
+events:  ## [Pod] docs.parquet → events.parquet（已有产物时退出）
+	$(PY) -m filings.events
+
+ts-check:  ## [Pod] 受理时间与索引页核对、事件日校验 → results/edgar/
+	$(PY) -m filings.validate_timestamps
+
+ingest-report:  ## [Pod] 接入报告与判定门 A → results/edgar/ingest_report.md
+	$(PY) -m filings.ingest_report
+
+dev-sample:  ## [Pod] 约 300 份分层开发样本 → dev_sample_edgar（已有时退出）
+	$(PY) infra/make_dev_sample.py
 
 # ---------------------------------------------------------------- 通用
 test:  ## [Mac/Pod] 单元测试

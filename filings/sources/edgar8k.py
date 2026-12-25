@@ -36,6 +36,7 @@ from common import load_paths, ncpu
 from data.cik_map import PERIODIC_FORMS, load_share_classes, representative
 from filings.align import event_days, load_calendar_from_prices, to_et
 from filings.edgar_client import WWW, EdgarClient, SecClient, SecError
+from filings.filters import MIN_CHARS
 from filings.parse_exhibit import is_headline, parse
 from filings.schema import DOCS, check_schema
 from filings.submissions import Read, company_history, open_reader
@@ -210,7 +211,6 @@ def download(client: SecClient, index: pl.DataFrame, raw_dir: Path, per_shard: i
 
 
 # ---------------------------------------------------------------- 解析
-MIN_BODY = 500                      # 判定门 A 的正文下限，改选主文档时也用它
 HEADERS = {"accession": pl.Utf8, "cik": pl.Int64, "ts_header_et": pl.Datetime("us"), "ex99": pl.Utf8, "status": pl.Utf8}
 QUALITY = {"doc_id": pl.Utf8, "accession": pl.Utf8, "is_main": pl.Boolean, "main_switched": pl.Boolean, "boilerplate_chars": pl.Int32, "tables": pl.Int32,
            "tables_dropped": pl.Int32, "capped": pl.Boolean, "garbled": pl.Boolean}
@@ -221,7 +221,7 @@ _PARSED = {"doc_id": pl.Utf8, "accession": pl.Utf8, "exhibit_type": pl.Utf8, "ti
 def choose_main(docs: list[tuple[str, str]]) -> int:
     """docs：按附件优先级排好的 [(标题, 正文)]。返回主文档的位置。"""
     if len(docs) > 1 and not is_headline(docs[0][0]):
-        return next((i for i, (title, body) in enumerate(docs) if is_headline(title) and len(body) >= MIN_BODY), 0)
+        return next((i for i, (title, body) in enumerate(docs) if is_headline(title) and len(body) >= MIN_CHARS), 0)
     return 0
 
 

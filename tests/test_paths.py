@@ -8,7 +8,7 @@ from common import ROOT, load_paths
 
 V1 = re.compile(r"/workspace/(?:data/(?:fnspid|news|prices|labels|market_cap|dev_sample|raw/(?:fnspid|sec|universe|lm))|qlib_data/us_sp500(?:_news_\w+)?)(?!\w)")
 # 重写之前直接退出的脚本，里面还留着旧路径；重写后从这里删掉
-DISABLED = {"infra/make_dev_sample.py": "C3", "infra/backup.sh": "C7"}
+DISABLED = {"infra/backup.sh": "C7"}
 SCAN = ["Makefile", "paths.yaml", "configs", "infra", "common", "data", "filings", "text", "models", "analysis", "qlib_ext"]
 
 

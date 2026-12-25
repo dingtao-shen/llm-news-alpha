@@ -2,9 +2,8 @@ from filings.filters import body_length_ok, bow, cosine, near_duplicates, near_d
 
 
 def test_body_length():
-    assert body_length_ok(None)                       # 只有标题不适用
-    assert not body_length_ok("short body")
-    assert body_length_ok("x" * 100) and body_length_ok("x" * 100_000) and not body_length_ok("x" * 100_001)
+    assert not body_length_ok("") and not body_length_ok(" " * 600) and not body_length_ok("x" * 499)
+    assert body_length_ok("x" * 500) and body_length_ok("x" * 200_000) and not body_length_ok("x" * 200_001)
 
 
 def test_cosine():
