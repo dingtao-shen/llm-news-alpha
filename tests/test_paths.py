@@ -7,8 +7,6 @@ import common
 from common import ROOT, load_paths
 
 V1 = re.compile(r"/workspace/(?:data/(?:fnspid|news|prices|labels|market_cap|dev_sample|raw/(?:fnspid|sec|universe|lm))|qlib_data/us_sp500(?:_news_\w+)?)(?!\w)")
-# 重写之前直接退出的脚本，里面还留着旧路径；重写后从这里删掉
-DISABLED = {"infra/backup.sh": "C7"}
 SCAN = ["Makefile", "paths.yaml", "configs", "infra", "common", "data", "filings", "text", "models", "analysis", "qlib_ext"]
 
 
@@ -60,11 +58,7 @@ def test_no_v1_path_in_code_or_scripts():
     for f in files:
         rel = str(f.relative_to(common.ROOT))
         hits = [m.group(0) for m in V1.finditer(f.read_text(encoding="utf-8"))]
-        if hits and rel not in DISABLED:
+        if hits:
             bad[rel] = hits
     assert not bad
 
-
-def test_scripts_with_old_paths_are_disabled():
-    for rel, step in DISABLED.items():
-        assert f"disabled until it is rewritten in {step}" in (ROOT / rel).read_text(encoding="utf-8")
