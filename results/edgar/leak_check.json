@@ -1,0 +1,34 @@
+{
+ "events": 24899,
+ "aggregates": {
+  "chronobert-20191231/head": 11739,
+  "chronobert-20201231/head": 13708,
+  "chronobert-20211231/head": 15670,
+  "chronobert-20221231/head": 17656,
+  "chronobert-20231231/head": 19643,
+  "chronobert-20241231/head": 23599,
+  "finbert/head": 23599,
+  "llama3_base/head": 23599,
+  "llama3_base-pca256/head": 23599,
+  "minilm/head": 23599,
+  "tfidf/head": 23599
+ },
+ "ridge_windows": {
+  "chronobert__head": 7,
+  "finbert__head": 7,
+  "llama3_base-pca256__head": 7,
+  "llama3_base__head": 7,
+  "lm_dict__head": 0,
+  "minilm__head": 7,
+  "tfidf__head": 7
+ },
+ "predictions": {
+  "chronobert__head": 13824,
+  "finbert__head": 13824,
+  "llama3_base-pca256__head": 13824,
+  "llama3_base__head": 13824,
+  "lm_dict__head": 13824,
+  "minilm__head": 13824,
+  "tfidf__head": 13824
+ }
+}
