@@ -1,7 +1,7 @@
 # 模块 1 任务 7：Alpha158（无 VWAP，157 个特征）+ LightGBM 基线，单次切分：训练 2015–2018、验证 2019、测试 2020–2023。
 # 年度滚动版本（4 年训练 + 1 年验证 + 1 年测试）在模块 4 用 RollingGen 生成。运行：make qlib-baseline（qrun）。
 qlib_init:
-    provider_uri: "/workspace/qlib_data/us_sp500"
+    provider_uri: "/workspace/qlib_data/us_sp500_v2"
     region: us
     exp_manager:
         class: MLflowExpManager

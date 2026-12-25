@@ -1,38 +1,43 @@
 # 所有数据路径集中在这里；代码只读这个文件，不写死路径。
-# 带 {dataset} 的路径按数据集分目录（默认 fnspid；换新闻源时设环境变量 DATASET=<name>），价格、Qlib、标签、市值与数据集无关。
-dataset: fnspid
+# 带 {dataset} 的路径按数据集分目录（可用环境变量 DATASET 覆盖，只接受 edgar 开头的名字，如小样本端到端用的 edgar8k_e2e）；
+# 价格、Qlib、标签、市值与数据集无关。
+# v2 的产物全部写新目录，不出现任何 v1 目录（docs/plan.md 5.6 节，tests/test_paths.py 检查）。
+dataset: edgar8k
 workspace: /workspace
 logs: /workspace/logs
 mlruns: /workspace/mlruns
 
-raw:
-  fnspid_news: /workspace/data/raw/fnspid      # nasdaq_exteral_data.csv, All_external.csv
-  prices_csv: /workspace/data/prices           # yfinance 日频 CSV 缓存
-  universe: /workspace/data/raw/universe       # 时点成分股表
-  lm_dictionary: /workspace/data/raw/lm/LM.csv   # Loughran-McDonald 主词典（取自 pysentiment2 0.1.1 的随包副本，学术用途）
+sample:                                        # 日期范围
+  prices_start: "2014-06-01"                   # Alpha158 需要约 60 个交易日回看
+  prices_end: null                             # null = 运行当天
 
-qlib_dir: /workspace/qlib_data/us_sp500
-qlib_news_dir: /workspace/qlib_data/us_sp500_news_{dataset}   # 模块 4 方式 A：价格 + PCA-64 新闻特征 + news_cnt/has_news 一起 dump
+raw:
+  edgar: /workspace/data/raw/edgar             # EDGAR 原始响应的磁盘缓存
+  price_archive: /workspace/data/raw/price_archive/full_history.zip   # 历史价格包，补 yfinance 拿不到的退市股（来源见 data/fill_prices_archive.py）
+  prices_csv: /workspace/data/prices_v2        # yfinance 日频 CSV 缓存
+  universe: /workspace/data/raw/universe_v2    # 时点成分股表
+  membership: /workspace/data/raw/universe_v2/sp500_membership.parquet
+  lm_dictionary: /workspace/data/raw/lm_v2/LM.csv   # Loughran-McDonald 主词典（取自 pysentiment2 0.1.1 的随包副本，学术用途）
+
+qlib_dir: /workspace/qlib_data/us_sp500_v2
+qlib_news_dir: /workspace/qlib_data/us_sp500_v2_{dataset}    # qlib_ext 用：价格 + 文本特征一起 dump（本轮不运行）
 qlib_news_csv: /workspace/data/{dataset}/qlib_csv            # dump 前的每只一个 CSV
 
-news:
-  parquet_dir: /workspace/data/news/fnspid_parquet   # 模块 2 任务 1：原始 CSV 的全字符串 parquet（<source>/data_*.parquet）
-  embed_candidates: /workspace/data/{dataset}/news/embed_candidates.parquet   # 标准新闻表（接口文件 0）：按 news_id 排序，行组 5 万 = 分片
-  clean: /workspace/data/{dataset}/news/news_clean.parquet   # 接口文件 1
-  panel: /workspace/data/{dataset}/news/news_panel.parquet
+filings:
+  index: /workspace/data/{dataset}/filings_index.parquet     # 申报索引：accession、form、items、受理时间
+  docs: /workspace/data/{dataset}/docs.parquet               # 接口文件 0：按 doc_id 排序，行组 = 嵌入分片
+  events: /workspace/data/{dataset}/events.parquet           # 接口文件 1
 
-emb_dir: /workspace/data/{dataset}/emb         # 接口文件 2：按 news_id 分片的 float16 嵌入（含 delta-* 增量分片）
-summaries_dir: /workspace/data/{dataset}/summaries   # AI 摘要：<model>/part-*.parquet（news_id, summary），第三种文本
-agg_dir: /workspace/data/{dataset}/agg         # 股票-日聚合嵌入：<model>/<text_type>/<cutoff>/year=YYYY.parquet
-labels: /workspace/data/labels/labels_sp500.parquet   # Qlib 算出的各口径标签（datetime, instrument）
-market_cap: /workspace/data/market_cap/market_cap.parquet   # 近似历史市值：SEC 流通股数 × 收盘价，缺失用 20 日平均成交额代理
-sec_dir: /workspace/data/raw/sec                    # SEC companyfacts JSON 缓存、拆股事件
-pred_dir: /workspace/data/{dataset}/preds      # 接口文件 3：pred.parquet（datetime × instrument × score）
-suffstats_dir: /workspace/data/{dataset}/suffstats
+emb_dir: /workspace/data/{dataset}/emb         # 接口文件 2：按 doc_id 分片的 float16 嵌入
+agg_dir: /workspace/data/{dataset}/agg         # 事件嵌入：<model>/<text_type>/year=YYYY.parquet
+labels: /workspace/data/labels_v2/labels_events_sp500.parquet   # Qlib 算出的事件窗口标签（datetime, instrument）
+market_cap: /workspace/data/market_cap_v2/market_cap.parquet    # 近似历史市值：SEC 流通股数 × 收盘价，缺失用 20 日平均成交额代理
+sec_dir: /workspace/data/raw/sec_v2            # SEC companyfacts JSON 缓存、拆股事件
+pred_dir: /workspace/data/{dataset}/preds      # 接口文件 3：pred.parquet（datetime = day0, instrument, score）
 pca_dir: /workspace/data/{dataset}/pca
 
 results: results                               # 仓库内，小文件进 git
-dev_sample: dev_data                           # 仅 Mac：开发样本，不进 git
+dev_sample: /workspace/data/dev_sample_edgar   # 开发样本；Mac 上解包到 dev_data/，不进 git
 
 models:
   llama3_base: meta-llama/Meta-Llama-3-8B

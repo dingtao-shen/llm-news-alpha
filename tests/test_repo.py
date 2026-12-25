@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_paths_yaml_has_interface_files():
     cfg = yaml.safe_load((ROOT / "paths.yaml").read_text())
-    assert cfg["news"]["clean"].endswith("news_clean.parquet")
+    assert cfg["filings"]["docs"].endswith("docs.parquet") and cfg["filings"]["events"].endswith("events.parquet")
     assert "emb_dir" in cfg and "pred_dir" in cfg
     assert cfg["models"]["llama3_base"] == "meta-llama/Meta-Llama-3-8B"
 

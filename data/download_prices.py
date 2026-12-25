@@ -146,7 +146,7 @@ def coverage_report(out_dir: Path, membership_parquet: Path, res: Path) -> dict:
     md = ["# 价格数据覆盖（yfinance）", "",
           f"- 成分股全集 {n_t} 只，有 CSV {n_have} 只（{n_have / n_t:.1%}）；SPY {'有' if (out_dir / 'SPY.csv').exists() else '无'}",
           f"- 成分股区间 {iv.height} 个，其中价格完整覆盖区间（首末各留 7 天余量）{int(iv['covers_interval'].sum())} 个",
-          f"- 失败代码基本是 2024 年及以后被收购 / 私有化 / 改名、Yahoo 已不提供历史的公司；补数据的候选来源：FNSPID 自带的 `Stock_price/full_history.zip`（2023 年抓取，含当时的退市股）", "",
+          f"- 失败代码基本是 2024 年及以后被收购 / 私有化 / 改名、Yahoo 已不提供历史的公司；用历史价格包补（`data/fill_prices_archive.py`，数据止于 2023 年末）", "",
           "| 区间结束年 | 区间数 | 有 CSV | 完整覆盖 |", "| --- | ---: | ---: | ---: |"]
     md += [f"| {r['end_year']} | {r['intervals']} | {r['has_csv']} | {r['covers']} |" for r in by_year.to_dicts()]
     missing_active = iv.filter(~pl.col("has_csv") & (pl.col("end") >= pl.date(2023, 12, 31)))["ticker"].to_list()

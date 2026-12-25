@@ -21,13 +21,18 @@ def _resolve(obj: Any, dataset: str) -> Any:
     return obj
 
 
+DATASET_PREFIX = "edgar"      # 防止用 DATASET 把输出指回 v1 的目录（docs/plan.md 5.6 节）
+
+
 @lru_cache(maxsize=None)
 def load_paths() -> dict[str, Any]:
     """读取仓库根目录的 paths.yaml；所有数据路径只从这里来。
-    路径里的 `{dataset}` 用环境变量 DATASET（默认 paths.yaml 的 dataset 字段）替换：换新闻源时下游产物各自一套目录。"""
+    路径里的 `{dataset}` 用环境变量 DATASET（默认 paths.yaml 的 dataset 字段）替换：不同数据集的下游产物各自一套目录。"""
     with open(ROOT / "paths.yaml", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
-    dataset = os.environ.get("DATASET", cfg.get("dataset", "fnspid"))
+    dataset = os.environ.get("DATASET") or cfg["dataset"]
+    if not dataset.startswith(DATASET_PREFIX):
+        raise ValueError(f"DATASET={dataset!r}: dataset names must start with {DATASET_PREFIX!r}")
     cfg = _resolve(cfg, dataset)
     cfg["dataset"] = dataset
     return cfg

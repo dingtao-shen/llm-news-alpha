@@ -4,7 +4,7 @@
   pct_0..pct_63（LLaMA3 标题 PCA-64）、news_cnt_t、has_news_t；pcb_0..pcb_63（LLaMA3 原文 PCA-64）、news_cnt_b、has_news_b。
   没有新闻的股票-日新闻特征填 0、has_news=0（模型靠 has_news 区分"中性新闻"和"没有新闻"）。
 - 新闻特征按 feature_day 对齐到价格日期（特征日 t 的新闻 → t 行），与标签 Ref($open,-2)/Ref($open,-1)-1 的口径一致。
-- 价格数据集 /workspace/qlib_data/us_sp500 保持冻结；instruments/sp500.txt 复制过去。
+- 价格数据集 paths.qlib_dir 保持冻结；instruments/sp500.txt 复制过去。
 运行：python -m qlib_ext.dump_news_features [--model llama3_base]（约 5 分钟）
 """
 from __future__ import annotations
