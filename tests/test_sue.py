@@ -104,3 +104,10 @@ def test_attach_and_build():
     ev = pl.DataFrame({"event_id": ["b", "a", "c"], "cik": [7, 7, 8], "fiscal_period_end": [D(2018, 6, 29), D(2018, 5, 1), D(2018, 6, 30)]})
     out = attach(ev, s)
     assert out["event_id"].to_list() == ["b", "a", "c"] and out["sue"].is_null().to_list() == [False, True, True]
+
+
+def test_values_tagged_in_the_wrong_unit_are_skipped():
+    bad = rec(D(2020, 1, 1), D(2020, 3, 31), 860_000, D(2020, 5, 1))                      # 0.86 标成百万
+    later = rec(D(2020, 1, 1), D(2020, 3, 31), 0.86, D(2021, 5, 1))
+    get = lambda r: quarterly(periods(facts(r), "EarningsPerShareDiluted", []))
+    assert get([bad]) == {} and get([bad, later]) == {D(2020, 3, 31): (0.86, D(2021, 5, 1))}

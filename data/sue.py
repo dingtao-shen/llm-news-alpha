@@ -1,7 +1,7 @@
 """时间序列 SUE：季度 EPS 的同比变化 ÷ 之前 8 期同比变化的标准差。只作对照：EPS 取自公告之后才提交的 10-Q / 10-K，不进入可交易信号。
 
 - EPS：companyfacts 的稀释 EPS；某季算不出同比时退到基本 EPS。同比两端总是同一个口径，不拿稀释去减基本。
-- 每个财期取最早申报的值，接近当时公布的数字。
+- 每个财期取最早申报的值，接近当时公布的数字。绝对值达到 MAX_EPS 的不是每股金额（申报方把单位标成百万，如 0.86 写成 860,000），跳过，用下一次申报的值。
 - 第四季度：10-K 自己列了单季值就用它，否则用全年减前三季。
 - 拆股：每个值按申报日之后的拆股换算到今日口径，用 make market-cap 存下的拆股表。Yahoo 把部分分拆上市也记成拆股（如 1.046），
   那不改变每股口径，按比例是不是简单分数识别并忽略。
@@ -29,6 +29,7 @@ HISTORY = 8
 MAX_HISTORY_DAYS = HISTORY * 92 + 45             # 前 8 期必须落在这么多天之内，否则中间有缺口
 MATCH_DAYS = 10                                  # 事件的财季期末日与 EPS 期末日最多差这么多天（52/53 周的财年）
 MIN_STD = 1e-4
+MAX_EPS = 10_000                                 # 美元；只有伯克希尔 A 股的 EPS 会到这个量级，companyfacts 的这两个标签里没有它的这种值
 SUE = {"cik": pl.Int64, "period_end": pl.Date, "eps": pl.Float64, "eps_change": pl.Float64, "sue": pl.Float64, "element": pl.Utf8, "filed": pl.Date}
 
 Splits = list[tuple[dt.date, float]]
@@ -48,7 +49,7 @@ def periods(facts: dict, element: str, splits: Splits) -> list[dict]:
     """每个财期最早申报的值（今日口径）：start, end, days, eps, filed。"""
     recs = facts.get("facts", {}).get("us-gaap", {}).get(element, {}).get("units", {}).get("USD/shares", [])
     out: dict[tuple[dt.date, int], dict] = {}
-    for r in sorted((r for r in recs if r.get("form") in FORMS and "start" in r), key=lambda r: r["filed"]):
+    for r in sorted((r for r in recs if r.get("form") in FORMS and "start" in r and abs(float(r["val"])) < MAX_EPS), key=lambda r: r["filed"]):
         start, end, filed = (dt.date.fromisoformat(r[k]) for k in ("start", "end", "filed"))
         days = (end - start).days + 1
         kind = 1 if QUARTER[0] <= days <= QUARTER[1] else 4 if YEAR[0] <= days <= YEAR[1] else 0
