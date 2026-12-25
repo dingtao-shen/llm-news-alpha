@@ -19,6 +19,7 @@ optuna
 mlflow
 yfinance
 requests
+lxml           # filings/parse_exhibit 解析新闻稿 HTML
 tqdm
 pyyaml
 matplotlib

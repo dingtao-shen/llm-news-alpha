@@ -1,0 +1,141 @@
+"""新闻稿解析：标题、数字表格剔除、样板文字切除、空正文。用例多取自真实申报里出过问题的写法。"""
+import pytest
+
+from filings.parse_exhibit import Line, cell_kind, clean, find_title, is_data_table, is_garbled, is_number_row, parse, starts_boilerplate, unwrap
+
+LEAD = ("CUPERTINO, Calif., January 30, 2020 -- Example Inc. (NYSE: EXM) today reported financial results for its fourth quarter ended December 31, 2019. "
+        "Revenue grew on strong demand in every region, and the company raised its dividend for the tenth year in a row.")
+FLS = ("This press release contains forward-looking statements within the meaning of the Private Securities Litigation Reform Act of 1995. Actual results may "
+       "differ materially because of risks and uncertainties described in our filings.")
+
+
+def b(s):
+    return f'<div style="text-align:center"><font style="font-weight:bold">{s}</font></div>'
+
+
+def p(s):
+    return f"<p>{s}</p>"
+
+
+def doc(*parts):
+    return f"<DOCUMENT>\n<TYPE>EX-99.1\n<SEQUENCE>2\n<FILENAME>ex991.htm\n<DESCRIPTION>EXHIBIT 99.1\n<TEXT>\n<html><head><title>Exhibit</title></head><body>{''.join(parts)}</body></html>\n</TEXT>\n</DOCUMENT>".encode()
+
+
+def table(*rows):
+    return "<table>" + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows) + "</table>"
+
+
+INCOME = table(("", "2019", "2018"), ("Net sales", "$", "1,234", "$", "1,100"), ("Cost of sales", "(700)", "(650)"), ("Net income", "$", "210", "$", "180"))
+
+
+def test_title_body_and_table_split():
+    r = parse(doc(b("Exhibit 99.1"), b("FOR IMMEDIATE RELEASE"), p("Investor Contact: Jane Doe (212) 555-0100"), b("Example Inc. Reports Fourth Quarter Results"), p(LEAD), INCOME, p("Outlook is unchanged.")))
+    assert r.title == "Example Inc. Reports Fourth Quarter Results"
+    assert r.body == f"{LEAD}\nOutlook is unchanged."                                  # 附件编号、联系人、表格都不在正文里
+    assert r.tables == r.tables_dropped == 1 and r.table_chars == len("20192018Net sales$1,234$1,100Cost of sales(700)(650)Net income$210$180")
+    assert "ex991.htm" not in r.body and "Exhibit" not in r.body                       # SGML 外壳没有混进来
+
+
+@pytest.mark.parametrize("head, want", [
+    ([b("MICRO, INC., REPORTS RESULTS FOR THE"), b("THIRD QUARTER OF FISCAL 2017")], "MICRO, INC., REPORTS RESULTS FOR THE THIRD QUARTER OF FISCAL 2017"),
+    ([b("Example Financial Reports"), b("Fourth Quarter 2021 Results")], "Example Financial Reports Fourth Quarter 2021 Results"),
+    ([b("EXAMPLE CORP."), b("REPORTS FIRST QUARTER EARNINGS")], "EXAMPLE CORP. REPORTS FIRST QUARTER EARNINGS"),
+    ([b("Example Reports First Quarter Results"), b("Revenue Up 5%")], "Example Reports First Quarter Results"),                       # 副标题留在正文
+    ([b("EARNINGS RELEASE FOR THE QUARTER ENDED MARCH 31, 2019"), b("EXAMPLE REPORTS ITS FIRST QUARTERLY RESULTS")], "EXAMPLE REPORTS ITS FIRST QUARTERLY RESULTS"),
+    ([p("1Q17 Earnings Release Page 1 of 4"), p("John Smith"), b("Example Announces Results for First Quarter")], "Example Announces Results for First Quarter"),
+    ([b("Strength in Example Cloud Highlights Q3 Results")], "Strength in Example Cloud Highlights Q3 Results"),
+])
+def test_titles(head, want):
+    assert parse(doc(b("Exhibit 99.1"), *head, p(LEAD))).title == want
+
+
+def test_missing_title_stays_empty_and_keeps_the_body():
+    r = parse(doc(b("Exhibit 99.1"), b("EXAMPLE HATHAWAY INC."), b("NEWS RELEASE"), b("FOR IMMEDIATE RELEASE August 7, 2021"), p(LEAD)))
+    assert r.title == "" and r.body.endswith(LEAD) and "NEWS RELEASE" not in r.body
+
+
+def test_table_rows_never_become_the_title():
+    lines = [Line("Earnings before provision for taxes on income 3,122 15.3 2,560 12.7 22.0"), Line("Net earnings/(loss) $ 3,255 $ (68)")]
+    assert find_title(lines)[0] == ""
+
+
+def test_layout_tables_are_kept():
+    bullets = table(("•", "Revenue of $5.2 billion, up 4% from the prior year on higher volumes"), ("•", "Diluted EPS of $1.12, up 9%"))
+    notes = table(("(1)", "Adjusted to exclude restructuring charges of $12 million, see the reconciliation at the end of this release for details"),
+                  ("(2)", "Excludes the effect of 3 acquisitions closed during 2019 and 2 divestitures closed during 2018, as described in Note 4"),
+                  ("(3)", "Free cash flow is cash from operations less 2019 capital expenditures of $310 million, a measure used by management"))
+    r = parse(doc(b("Example Reports Results"), p(LEAD), bullets, notes))
+    assert r.tables_dropped == 0 and "• Revenue of $5.2 billion, up 4% from the prior year on higher volumes\n• Diluted EPS of $1.12, up 9%" in r.body and "(2) Excludes" in r.body
+
+
+def test_whole_release_inside_an_outer_table():
+    r = parse(doc("<table><tr><td>", b("Example Reports Results"), p(LEAD), INCOME, p("Closing words."), "</td></tr></table>"))
+    assert r.title == "Example Reports Results" and r.body == f"{LEAD}\nClosing words." and r.tables_dropped == 1
+
+
+@pytest.mark.parametrize("text, kind", [("1,234", "num"), ("(5.2)%", "num"), ("—", "num"), ("N/M", "num"), ("$6.1 billion to $6.5 billion", "num"), ("$", "mark"), ("•", "mark"), ("%", "mark"),
+                                        ("Net sales", "text"), ("Q1 2019 Actual", "text")])
+def test_cell_kind(text, kind):
+    assert cell_kind(text) == kind
+
+
+def test_small_or_wordy_tables_are_not_financial():
+    assert not is_data_table(["Contact", "Jane Doe", "(212) 555-0100"]) and is_data_table(["Sales", "1", "2", "3"])
+
+
+def test_number_rows_without_a_table():
+    assert is_number_row("Income from investment funds $ 36 $ 46 $ 39") and is_number_row("Provision for taxes on income 459 2.2 (796) (3.9)")
+    assert not is_number_row("Raised 2021 adjusted EBIT margin guidance to ~18.5% and non-GAAP EPS to $12.80 - $13.00")      # 指引区间必须留下
+    assert not is_number_row("Revenue was $5.2 billion in 2019")
+
+
+@pytest.mark.parametrize("heading", ["Forward-Looking Statements", "SAFE HARBOR STATEMENT", "Cautionary Note Regarding Forward-Looking Statements"])
+def test_forward_looking_section_ends_at_the_next_heading(heading):
+    risks = table(("•", "changes in demand;"), ("•", "changes in regulation; and"))
+    r = parse(doc(b("Example Reports Results"), p(LEAD), b(heading), p(FLS), risks, b("Non-GAAP Financial Measures"), p("We use adjusted EPS.")))
+    assert r.body == f"{LEAD}\nNon-GAAP Financial Measures\nWe use adjusted EPS." and r.boilerplate_chars > len(FLS)
+
+
+def test_company_profile_is_cut():
+    for h in ("About Example Inc.", "ABOUT EXAMPLE:", "About the Company"):
+        r = parse(doc(b("Example Reports Results"), p(LEAD), b(h), p("Example is a leading maker of things."), b("Conference Call"), p("Dial in at 9 a.m.")))
+        assert r.body == f"{LEAD}\nConference Call\nDial in at 9 a.m.", h
+    inline = p("<b>About Example.</b> Example is a leading maker of things.")
+    assert parse(doc(b("Example Reports Results"), p(LEAD), inline)).body == LEAD
+    assert not starts_boilerplate(Line("About 60% of revenue came from Europe", bold=False)) and not starts_boilerplate(Line("About half of our stores are open"))
+
+
+def test_forward_looking_paragraph_without_heading():
+    r = parse(doc(b("Example Reports Results"), p(LEAD), p(FLS), p("The conference call starts at 9 a.m.")))
+    assert r.body == f"{LEAD}\nThe conference call starts at 9 a.m." and r.boilerplate_chars == len(FLS)
+    keep = "Example does not provide GAAP measures on a forward-looking basis because it is unable to predict certain items without unreasonable effort."
+    assert keep in parse(doc(b("Example Reports Results"), p(LEAD), p(keep))).body
+
+
+def test_a_cut_section_has_an_upper_limit():
+    story = [p(f"Paragraph {i}. " + "Sales rose in the segment on better pricing and mix. " * 10) for i in range(40)]
+    r = parse(doc(b("Example Reports Results"), p("Forward-Looking Statements"), p(FLS), *story))
+    assert r.capped and "Paragraph 39." in r.body and r.boilerplate_chars < 9_000      # 声明后面没有小标题时，正文不能整篇丢掉
+
+
+def test_empty_and_unusable_input():
+    for raw in (b"", b"   ", b"<html><body></body></html>", b"<!-- nothing -->", doc()):
+        r = parse(raw)
+        assert (r.title, r.body) == ("", "")
+    glyphs = "HOLYHUV 7KLUG 4XDUWHU 1HW ,QFRPH LQ 1RUWK $PHULFD "                      # 文字层是字形编码（真实例子：Ford 2018 年三季度）
+    r = parse(doc(p(glyphs * 40)))
+    assert r.garbled and r.body == "" and not is_garbled(LEAD * 20)
+
+
+def test_characters_and_footnote_marks():
+    assert clean("Example&#146;s".replace("&#146;", "\x92") + "\u00a0\u200b  growth") == "Example’s growth"
+    r = parse(doc(b("Example Reports <sup>1</sup>Results for the 2<sup>nd</sup> Quarter"), p(LEAD), p('Core sales<sup>(2)</sup> grew. EPS<font style="vertical-align:super">1 </font>of $1.')))
+    assert r.title == "Example Reports Results for the 2nd Quarter" and r.body.endswith("Core sales grew. EPS of $1.")
+    assert "hidden" not in parse(doc(b("Example Reports Results"), p(LEAD), '<div style="display:none">hidden</div>')).body
+    assert unwrap("<TEXT>caf\xe9</TEXT>".encode("cp1252")) == "café"
+
+
+def test_title_inside_a_page_long_line():
+    page = "News Release Example Delivers Second Quarter $1.1B Net Income; North America Building Momentum " + LEAD
+    r = parse(doc(p(page)))
+    assert r.title == "Example Delivers Second Quarter $1.1B Net Income" and r.body.startswith("North America Building Momentum")
