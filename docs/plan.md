@@ -203,7 +203,7 @@
 ### 5.1 目录
 
 ```text
-common/    __init__.py（路径、线程数）  periods.py（样本分段、ChronoBERT 版本对应，新）
+common/    __init__.py（路径、线程数）  periods.py（样本分段、ChronoBERT 版本对应，新）  limits.py（样本量下限，新）
 filings/                      # 原 news/
   edgar_client.py             # 限速、User-Agent、磁盘缓存、重试
   submissions.py              # 申报历史：批量包或逐家公司接口，两种来源同一套读法
@@ -214,12 +214,13 @@ filings/                      # 原 news/
   validate_timestamps.py      # UTC 与美东时间交叉核对、事件日校验
   ingest_report.py            # 接入报告与判定门 A
 configs/   event_rules.yaml（预告与正式稿的规则，E2 定稿）
-data/      cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_prices_archive.py（改名）  其余保留
+data/      seed_v2.py（新，E1 复制 v1 的三样东西）  cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_prices_archive.py（改名）  其余保留
 text/      embed.py  embed_all.py（新）  pooling.py  batching.py  bow_baseline.py
-models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  run_downstream.sh
+models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  leak_check.py（新，泄漏断言）  run_downstream.sh（实验阶段的分段编排）
 analysis/  event_study.py（新）  selection.py（新，选择期与 B1）  prereg.py（新，预注册与确认期锁）  confirm.py（新，确认期与 B2）
            backtest.py（新，组合回测与判定门 C）  robustness.py（新）  longshort.py  dm_test.py  baseline_report.py  incremental_test.py
 qlib_ext/  本轮不改
+infra/     e2e_small.py（新，小样本端到端）  run_manifest.py（新，E0 的运行清单）  backup.sh  run_bg.sh  make_dev_sample.py 等
 docs/      plan.md（本文件）  worklog.md  prereg.md（E5 生成）
 tests/synthetic.py            # 测试共用的合成收益与事件（新）
 tests/fixtures/edgar/         # 提交进仓库的真实申报样本
@@ -557,6 +558,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 - GPU 只在 E4 使用。E4 必须排在判定门 A 之后：解析规则如果在 E2 被修改，文档会变，之前的嵌入就作废了。
 - 每一步开始前确认工作区干净并记录提交哈希；产出的元数据里写入提交哈希和随机种子。
 - 每一步的小表格与图进 `results/edgar/` 并提交；大文件留在卷上。
+- 命令：每一步的 `make` 目标在 `make help` 里都标了步骤编号。中间不需要人判断的几个目标可以用 `make stage STAGE=<段>` 在后台依次跑，各段的内容和停下的位置写在 `models/run_downstream.sh` 开头。E6、E7 每个命令都动用确认期，只能逐个运行。
 - **回退规则**：实验中发现代码问题，回到代码修复并补一个能复现该问题的测试，提交后从受影响的最早一步重跑，worklog 里写明重跑了哪些步骤和原因。在看到结果之后改动评估代码要格外谨慎：只修错误，不改口径；拿不准就停下来问。
 - 已经存在的 v2 产物不要直接覆盖。脚本应当拒绝或断点续跑；确实需要重建时先问用户。
 
@@ -564,14 +566,19 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 - 在 `edgar-pead` 上，工作区干净，`make test` 通过，`make check-env` 正常。
 - 卷的剩余空间足够（新增约 15–20 GB，估算）。
-- 写 `results/edgar/run_manifest.json`：提交哈希、开始时间、依赖版本、各模型的版本号。
+- `make run-manifest` 写 `results/edgar/run_manifest.json`：提交哈希、开始时间、依赖版本、各模型的版本号。
 
 ### E1：数据底座（不需要 GPU）
 
-1. 把历史价格包复制到 `/workspace/data/raw/price_archive/`，把 LM 词典复制到 `/workspace/data/raw/lm_v2/`。
+1. `make seed-v2`：把历史价格包复制到 `/workspace/data/raw/price_archive/`，把 LM 词典复制到 `/workspace/data/raw/lm_v2/`，并完成第 3 步的第一项。它只读 v1 目录，目标已存在时退出：
+
+   ```bash
+   make seed-v2 ARCHIVE=/workspace/data/raw/fnspid/Stock_price/full_history.zip LM=/workspace/data/raw/lm/LM.csv PRICES=/workspace/data/prices
+   ```
+
 2. `make universe`：生成 2015–2026 的时点成分股与 Qlib 的 instruments 文件。
 3. 价格：
-   - 把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；来源是历史价格包的 79 只不复制，由 `make prices-fill` 重新生成：v1 只保留离开成分股后 10 天的价格，`drift_2_60` 需要 61 个交易日；
+   - （已由 `make seed-v2` 完成）把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；来源是历史价格包的 79 只不复制，由 `make prices-fill` 重新生成：v1 只保留离开成分股后 10 天的价格，`drift_2_60` 需要 61 个交易日；
    - `make prices`：在市股票整段重下，逐只核对后替换（会覆盖 `prices_v2` 里的已有文件，运行前先问用户）；
    - 用 `_meta/failed.csv` 找出其实只是改名的代码（例如 UTX → RTX），逐条查证后补进 `ticker_aliases.yaml`，再跑一次；
    - `make prices-fill`：yfinance 拿不到的用历史价格包补。
@@ -611,7 +618,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 ### E4：全部嵌入（需要 GPU，集中一次跑完）
 
-1. 准备：确认各模型权重在 `hf_cache`，缺的先下载（已知缺 ChronoBERT 20231231、20241231）；用 1,000 篇试跑一次，记录吞吐和显存。
+1. 准备：`make fetch-models` 下载 `hf_cache` 里还缺的模型权重（已知缺 ChronoBERT 20231231、20241231）；用 1,000 篇试跑一次，记录吞吐和显存。
 2. `make embed-all`，后台运行，顺序是由小到大：
    - MiniLM、FinBERT；
    - ChronoBERT 六个年度版本（20191231 至 20241231），每个版本嵌入 2015 年至其对应测试年的文档；
@@ -625,7 +632,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 ### E5：Ridge 与选择期评估（不需要 GPU）
 
-1. `make bow`、`make aggregate`、`make ridge-all`：全部模型的样本外文本意外，验证选 λ 与固定 λ 两套。
+1. `make bow`、`make aggregate`、`make ridge-all`：全部模型的样本外文本意外，验证选 λ 与固定 λ 两套。然后 `make leak-check`：在实际产物上核对泄漏断言，不过就先查错，不做选择期评估。
 2. `make selection`：在选择期（2020–2023）评估全部候选，产出候选结果表，按写定的规则给出主规格，生成 `docs/prereg.md` 草稿。
 3. 自查：
    - 文本意外对已实现 `car01` 的解释力是否明显为正。不为正说明链路有问题（对齐、键、聚合），先查错；
@@ -962,6 +969,22 @@ C5 分两次交付：前五项（嵌入、词袋、聚合、Ridge、PCA）和 C4
 | 判定门 C | 三条要在同一个持有期（20 或 60）上同时满足；“2024–2026 年为正”按扣 10 bps 后的年化收益判断 | 正文没有写明 |
 | C6 第 5 步、E7 | 全期回测和稳健性各算一次动用，都要过锁、先提交上一次的记录；另外要求判定门 B2 已通过 | E7 写明“判定门 B 通过后做” |
 | C6 第 4 步 | 安慰剂打乱 200 次，看毛夏普的分布 | 一次打乱说明不了问题 |
+
+### C7 实现时与正文不同的地方（2026-12-25）
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| C7 第 2 步 | 端到端用的是真实申报和真实价格，但每家公司配的是另一家公司的价格（SPY 不变） | E2 要求事件规则在看任何收益之前定稿。错位后流程和格式都是真的，数字没有含义 |
+| C7 第 2 步 | “2 年”取 2019-10-01 至 2021-09-30：2019 年第四季度训练、2020 年验证、2021 年测试；样本量下限在端到端自己的进程里调低 | 滚动窗口至少要三个日历年；20 只股票达不到正式的下限。仓库里的常数不变 |
+| C7 第 2 步 | 端到端没有覆盖：历史价格包补价、批量包 `submissions.zip`、LM 主词典（用小词表代替）、MiniLM 以外的嵌入模型与 PCA、选规格和确认期锁 | 前三项的输入要到 E1、E2 才复制或下载；锁和选规格会写 `docs/prereg.md`，另在临时克隆里用合成数据走通 |
+| C7 第 2 步 | 下载缓存在 `edgar8k_e2e/cache`，每次运行写新目录 `run_<时间>`，不删旧的 | 卷上的文件不自动删除或覆盖 |
+| C7 第 1 步 | 编排按“中间不需要人判断”分成 7 段；E6、E7 不串 | E6、E7 每次动用确认期后都要先提交记录 |
+| C7 第 1 步 | 分段脚本要求工作区干净；E4 要求判定门 A 的四项都通过 | 对应 8.1 节和第 6 节 |
+| C7 第 1 步 | 新增 `make run-manifest`、`fetch-models`、`seed-v2`、`leak-check` | E0、E1、E4 的步骤原来没有命令；泄漏断言需要入口 |
+| C7 第 4 步 | 断言分两处：写事件表时必查时点；`make leak-check` 另查嵌入与主文档逐位一致、拟合年份、训练验证测试年份、预测的键 | 只查事件表，发现不了后面几步用错文档 |
+| C7 第 5 步 | 备份分三个包：小产物、`docs.parquet`、价格 CSV 与拆股表 | yfinance 会改历史复权价，重下的结果不会完全相同 |
+| C5 第 6 步 | 设了环境变量 `PATHS_FILE` 或 `DATASET` 时，确认期锁拒绝运行 | 端到端要能换数据路径，但不能借此绕开确认期的正式数据 |
+| C6 第 2 步 | `--period selection` 的回测与稳健性允许代码未提交，报告里写明；全期仍要求已提交 | 选择期内的试跑不进结论 |
 
 ## 来源
 

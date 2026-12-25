@@ -48,12 +48,13 @@ v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这�
 - 卷上的 v1 目录只读，任何产物都写 v2 的新目录（对照表在 `docs/plan.md` 5.6 节）；`tests/test_paths.py` 检查配置、脚本和代码里没有 v1 路径。
 - 只向 `edgar-pead` 推送；不向 `main` 推送，不移动或删除标签 `v1-fnspid`，不强制推送。
 - 主规格写入 `docs/prereg.md` 并提交之前，不得在确认期（事件日 2024-01-01 起）计算任何文本信号对漂移的结果。确认期只从 `make confirm`、`make confirm-secondary` 进；`make prereg-freeze` 只在用户确认主规格之后运行。
-- 判定门阈值、主规格选择规则、样本分段、标签定义不要自行修改；到了 `docs/plan.md` 2.3 节列出的情形就停下汇报。
+- 判定门阈值、主规格选择规则、样本分段（`common/periods.py`）、样本量下限（`common/limits.py`）、标签定义不要自行修改；到了 `docs/plan.md` 2.3 节列出的情形就停下汇报。
 - 仓库是公开的：不提交密钥和邮箱。SEC 请求的 User-Agent 从环境变量 `SEC_USER_AGENT` 读取。
 
 ## 前视偏差红线（改动相关代码时逐条自查）
 
 - 事件日只由受理时间决定：美东 16:00 前且为交易日归当日，否则归下一交易日。不用价格反应反推更早的事件日。
+- 时点断言在 `filings/events.py` 的 `check_point_in_time` 和 `models/leak_check.py`（`make leak-check`，选择期评估之前必跑）。
 - 用 `acceptanceDateTime`，不用 `filingDate`；17:30 之后提交的申报，申报日会记到下一个工作日。
 - 建仓最早在 d0+1 收盘，漂移从 d0+2 起算。
 - 训练只用标签窗口在验证期开始之前结束的事件；跨年边界的事件剔除。
@@ -91,6 +92,8 @@ make help          # 所有目标
 make check-env     # [Pod] 配额、GPU、import 耗时
 make smoke         # [Pod] 模块 0 验收
 make test          # 单元测试
+make e2e-small     # [Pod] 小样本端到端，几分钟；改了流水线代码后跑一次
+make stage STAGE=e3   # [Pod] 后台依次跑一段实验步骤，分段见 models/run_downstream.sh
 bash infra/run_bg.sh <job> <cmd...>   # [Pod] 后台长任务
 
 # 从 Mac 在 Pod 上后台启动任务，以及查看日志
