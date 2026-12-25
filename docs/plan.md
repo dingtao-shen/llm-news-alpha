@@ -202,11 +202,14 @@
 ```text
 filings/                      # 原 news/
   edgar_client.py             # 限速、User-Agent、磁盘缓存、重试
+  submissions.py              # 申报历史：批量包或逐家公司接口，两种来源同一套读法
   sources/edgar8k.py          # 索引 → 下载 → 解析 → docs.parquet
   parse_exhibit.py            # HTML → 标题、叙述正文、表格字符数
   events.py                   # docs → events.parquet（事件日、合并、标记）
   align.py  filters.py  schema.py
   validate_timestamps.py      # UTC 与美东时间交叉核对、事件日校验
+  ingest_report.py            # 接入报告与判定门 A
+configs/   event_rules.yaml（预告与正式稿的规则，E2 定稿）
 data/      cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_prices_archive.py（改名）  其余保留
 text/      embed.py  pooling.py  batching.py  bow_baseline.py
 models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  run_downstream.sh
@@ -582,7 +585,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 3. `make edgar-parse`：生成 `docs.parquet`。
 4. 抽 100 份解析结果人工核对（标题是否正确、正文是否混入表格、前瞻性声明是否切掉），问题比例写进报告。
 5. `make events`：生成 `events.parquet`。业绩预告与正式稿的区分规则在这一步定稿并提交，之后不再改。
-6. `make ts-check`：两项时间戳校验。
+6. `make ts-check`：两项时间戳校验。它产出的 `late_filers.csv` 有变化时，重跑一次 `make events`（会覆盖本步刚生成的 `events.parquet`，先问用户）。
 7. `make ingest-report`。
 
 - **判定门 A**（第 6 节）。把四项指标和接入报告交给用户，停下。
@@ -895,6 +898,17 @@ worklog 条目（新条目写在最上面）：
 | E1 | 价格包来源的 79 只重新生成，离开成分股后保留 100 天价格 | v1 只留 10 天，不够算 `drift_2_60`（C1 改代码时发现） |
 | E1 | `cik-map` 改到 `market-cap` 之前；补充改名代码与价格归属的核对 | 市值改为读按区间给出的 CIK 映射；C2 发现 Yahoo 的 IR、DD 早期历史属于另一家公司 |
 | 3.2 | 对照表写明论文保留财务表格、做匿名化、用上一季度断点 | 原稿写成"文本相同" |
+
+### C3 实现时与正文不同的地方（2026-12-25）
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| C3 第 3 步 | 附件清单取 `<受理号>-index-headers.html`，不取 `index.json`；取不到时改读 `<受理号>.txt` | `index.json` 没有附件类型；清单页同时有美东受理时间，所以全部申报都能做时间核对，不只抽 200 份 |
+| C3 第 4 步 | 按编号选出的主文档没有新闻标题、而同一申报的另一附件有时，改选后者，并在 `parse_quality` 里标记 | Prologis 等公司把财务附录放在 EX-99.1、新闻稿放在 EX-99.2，只按编号会每季选错；抽样 300 份里有 6 份改选，逐份看过都对 |
+| C3 第 7 步 | 财季期末日取 10-Q/10-K 申报的 `reportDate`，不取 companyfacts | 同一份申报历史里就有，不用再下载；只用来给事件归季，不进入信号 |
+| 5.2 | `docs.parquet` 加 `is_main` 列；另有 `fiscal_periods`、`filings_headers`、`parse_quality` 三个辅助文件 | 一份申报的全部 EX-99 附件都保留，需要标出主文档；辅助文件供报告和校验用 |
+| C2、E1 | `make cik-map` 也读申报历史批量包，首次运行会下载约 1.6 GB | CIK 校验要看公司申报历史，和索引用同一份来源 |
+| `filings/filters.py` | 正文长度范围改为 500–200,000 字符，只用于报告计数，不剔除事件 | 下限是判定门 A 的要求；样本里主文档最长约 7.8 万字符 |
 
 ## 来源
 
