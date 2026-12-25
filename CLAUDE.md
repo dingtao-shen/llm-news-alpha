@@ -1,7 +1,8 @@
-# CLAUDE.md · llm-news-alpha
+# CLAUDE.md · llm-news-alpha（分支 `edgar-pead`）
 
-复现 Chen, Kelly & Xiu《Expected Returns and Large Language Models》：LLM 新闻嵌入 → 年度滚动 Ridge → 次日截面收益预测 → 五分位多空回测，并在 Qlib 中与 Alpha158 做增量检验。
-完整计划见 `docs/plan.md`：各模块的目标、任务、输入输出与验收标准都在那里，开始任何模块前先读对应的小节。本文件只写工作约定。
+EDGAR 财报新闻稿（8-K Item 2.02 的 Exhibit 99.1）→ 文本嵌入 → 年度滚动 Ridge 预测公告窗口收益，得到"文本意外" → 检验它能否预测公告后第 2–60 个交易日的漂移。样本是 S&P 500 时点成分股，2015–2026。
+完整计划见 `docs/plan.md`：研究设计、判定门、每一步的任务与验收标准都在那里，开始任何步骤前先读对应的小节和 `docs/worklog.md` 最上面几条。本文件只写工作约定。
+v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这个分支上没有它的代码。
 
 ## 两个环境
 
@@ -35,32 +36,45 @@
 
 ## 必须遵守的规则
 
-1. **长任务（> 5 分钟）一律用 `bash infra/run_bg.sh <job> <cmd...>` 启动**，不要在前台跑，也不要依赖会话保持连接。启动后只用 `tail` 看日志。长任务的脚本必须按 news_id / 年份分片写出，支持断点续跑（已存在的分片跳过）。
+1. **长任务（> 5 分钟）一律用 `bash infra/run_bg.sh <job> <cmd...>` 启动**，不要在前台跑，也不要依赖会话保持连接。启动后只用 `tail` 看日志。长任务的脚本必须按 doc_id / 年份分片写出，支持断点续跑（已存在的分片跳过）。
 2. **删除或覆盖 `/workspace/data`、`/workspace/hf_cache`、`/workspace/qlib_data` 下的任何文件前，先向用户确认。**
-3. 大文件不进 git（见 `.gitignore`）。只有 `results/` 下的小表格与图提交。
+3. 大文件不进 git（见 `.gitignore`）。只有 `results/` 下的小表格与图，以及 `tests/fixtures/edgar/` 下的少量真实申报样本提交。
 4. 绝不打印、记录或提交密钥。`/workspace/.secrets/env` 里的 `HF_TOKEN`、`GH_TOKEN` 只通过环境变量使用；检查是否存在用 `test -n "$HF_TOKEN"`，不要 `echo` 它。
-5. 新依赖：Pod 上加到 `requirements-main.txt` 或 `requirements-vllm.txt` 后跑 `make bootstrap`，再 `make lock` 并提交 lock 文件；不要临时 `pip install` 了事。不要在 venv-main 里安装或升级 torch。
+5. 新依赖：Pod 上加到 `requirements-main.txt` 或 `requirements-vllm.txt` 后跑 `make bootstrap`，再 `make lock` 并提交 lock 文件；单元测试用得到的同时加到 `requirements-dev.txt`；不要临时 `pip install` 了事。不要在 venv-main 里安装或升级 torch。
 6. 每次会话结束前，在 `docs/worklog.md` 顶部追加一条：做了什么、产出在哪、下一步、遗留问题。
+
+## v2 的附加规则（完整列表见 `docs/plan.md` 2.2、2.3 节）
+
+- 卷上的 v1 目录只读，任何产物都写 v2 的新目录（对照表在 `docs/plan.md` 5.6 节）；`tests/test_paths.py` 检查配置、脚本和代码里没有 v1 路径。
+- 只向 `edgar-pead` 推送；不向 `main` 推送，不移动或删除标签 `v1-fnspid`，不强制推送。
+- 主规格写入 `docs/prereg.md` 并提交之前，不得在确认期（事件日 2024-01-01 起）计算任何文本信号对漂移的结果。
+- 判定门阈值、主规格选择规则、样本分段、标签定义不要自行修改；到了 `docs/plan.md` 2.3 节列出的情形就停下汇报。
+- 仓库是公开的：不提交密钥和邮箱。SEC 请求的 User-Agent 从环境变量 `SEC_USER_AGENT` 读取。
 
 ## 前视偏差红线（改动相关代码时逐条自查）
 
-- 新闻对齐：有时刻的记录用 9:00 ET 截止；只有日期的记录一律视为当日 23:59:59 ET，绝不能视为 00:00。
-- 特征日 t 对应标签是 t+1 开盘买入、t+2 开盘卖出（`Ref($open,-2)/Ref($open,-1)-1`）；回测 `deal_price: open`。
-- PCA 只在 2015–2018 拟合；标准化统计量只用各滚动窗口的训练期；λ 与超参只在验证年选；测试年只评估一次。
-- 时区校验未通过的来源，时刻作废，降级为仅日期。
-- 嵌入缓存以 news_id 为键，不以 (ticker, date) 为键。
+- 事件日只由受理时间决定：美东 16:00 前且为交易日归当日，否则归下一交易日。不用价格反应反推更早的事件日。
+- 用 `acceptanceDateTime`，不用 `filingDate`；17:30 之后提交的申报，申报日会记到下一个工作日。
+- 建仓最早在 d0+1 收盘，漂移从 d0+2 起算。
+- 训练只用标签窗口在验证期开始之前结束的事件；跨年边界的事件剔除。
+- PCA、TF-IDF 词表、标准化只在训练期拟合；λ 只在验证年选；测试年只评估一次。
+- 文本解析只用该申报自身的内容，不引用之后的修订稿（8-K/A）。
+- 数值 SUE 的 EPS 取自之后提交的 10-Q，来源晚于公告；它只作对照，不进入可交易信号。
+- 组合回测和五分位分组的断点必须点时可得：用上一日历季度的分位数。
+- 嵌入缓存以 `doc_id` 为键，不以 (ticker, date) 为键。
 
-## 三个接口文件
+## 接口文件
 
-| 文件 | 键 | 说明 |
-| --- | --- | --- |
-| 标准新闻表 `embed_candidates.parquet`（接口文件 0） | `news_id` | 任何新闻源的解析器都产出它：ticker、`ts_utc`、`has_time`、标题、正文、`url`、`source`（域名）、`dataset`。schema 在 `news/schema.py`。`news_id` = sha256(规范化 URL + 换行 + 规范化标题) 前 24 位十六进制，定义固定在 `news/news_id.py`，不再改动 |
-| `news_clean.parquet`（接口文件 1） | `news_id` | 在标准新闻表上做日期修正、对齐、过滤：美东时间戳、`time_precision`（second/day）、`source`、`date_fix`、两种口径的特征日、`in_sp500` |
-| 嵌入分片 `emb_dir/<model>/<text_type>/*part-*.parquet`（接口文件 2） | `news_id` | float16 `fixed_size_list`；`delta-<tag>-part-*` 是增量分片，读取方按 glob 读全部 |
-| `pred.parquet`（接口文件 3） | `(datetime, instrument)` | `score`；每个 模型 × 文本类型 × 口径 一个文件 |
+| # | 文件 | 键 | 说明 |
+| --- | --- | --- | --- |
+| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url。按 `doc_id` 排序，行组大小等于嵌入分片大小 |
+| 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、ticker、`ts_et`、`day0`、timing、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
+| 2 | 嵌入分片 `emb_dir/<model>/<text_type>/*part-*.parquet` | `doc_id` | float16 `fixed_size_list` |
+| 3 | `pred.parquet` | `(datetime = day0, instrument)` | `score`（文本意外） |
 
-模块之间只通过这些文件交互；改 schema 要同步更新 `news/schema.py`、`tests/test_interfaces.py`、本节和所有读写方。
-带 `{dataset}` 的路径按数据集分目录（`paths.yaml` 的 `dataset`，可用环境变量 `DATASET` 覆盖）：换新闻源只需新写 `news/sources/<src>.py` 产出标准新闻表，然后 `make downstream`。
+模块之间只通过这些文件交互；改 schema 要同步更新 `filings/schema.py`、`tests/test_interfaces.py`、本节和所有读写方。
+双重股权公司只留一只代表股票（GOOGL、FOXA、NWSA、UAA、DISCA、CMCSA），所以一份申报只对应一个 ticker。
+带 `{dataset}` 的路径按数据集分目录（`paths.yaml` 的 `dataset`，可用环境变量 `DATASET` 覆盖，名字必须以 `edgar` 开头）。
 
 ## 代码约定
 
@@ -68,7 +82,7 @@
 - 表格处理优先 polars / DuckDB；与 Qlib 交接处用 pandas。
 - 解析、过滤、对齐等逻辑必须有 `tests/` 下的 pytest，用 `dev_data/` 样本或手写小例子，Mac 上能跑。
 - 随机种子固定并写进输出元数据。
-- 提交信息：`<模块>: <做了什么>`，例如 `news: add layered alignment with 23:59 rule for day-precision rows`。
+- 提交信息：`<模块>: <做了什么>`，例如 `filings: event day from acceptance time with 16:00 ET cutoff`。
 
 ## 常用命令
 

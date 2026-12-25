@@ -560,7 +560,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 1. 把历史价格包复制到 `/workspace/data/raw/price_archive/`，把 LM 词典复制到 `/workspace/data/raw/lm_v2/`。
 2. `make universe`：生成 2015–2026 的时点成分股与 Qlib 的 instruments 文件。
 3. 价格：
-   - 把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；
+   - 把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；来源是历史价格包的 79 只不复制，由 `make prices-fill` 重新生成：v1 只保留离开成分股后 10 天的价格，`drift_2_60` 需要 61 个交易日；
    - `make prices`：在市股票整段重下；
    - `make prices-fill`：yfinance 拿不到的用历史价格包补。
 4. `make qlib-dump`：重建 Qlib 数据与交易日历，含 SPY。
@@ -891,6 +891,7 @@ worklog 条目（新条目写在最上面）：
 | 5.6、C1、第 10 节 | v1 路径测试扩大到 `Makefile`、`configs/`、`infra/` 和代码；C1 删掉所有写死 v1 路径的目标，三个待重写的脚本先直接退出 | 原来的 `make qlib-dump` 会写进 v1 的 Qlib 目录，`make_dev_sample.py` 会删掉 v1 的开发样本 |
 | C1 验收 | 列明 `fnspid` 允许出现的位置 | 原条件与 C3 才改的脚本、标签名和路径测试冲突 |
 | C5、E6、附录 D | `frozen_commit` 记冻结前的代码提交；每次动用确认期后先提交记录 | 文件不能包含自己的提交哈希；追加记录会触发锁 |
+| E1 | 价格包来源的 79 只重新生成，离开成分股后保留 100 天价格 | v1 只留 10 天，不够算 `drift_2_60`（C1 改代码时发现） |
 | 3.2 | 对照表写明论文保留财务表格、做匿名化、用上一季度断点 | 原稿写成"文本相同" |
 
 ## 来源
