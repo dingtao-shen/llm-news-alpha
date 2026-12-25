@@ -1,24 +1,19 @@
-"""模块 3 任务 3：LLaMA3-8B（任意 HF AutoModel）均值池化嵌入，按 news_id 分片写出，支持断点续跑。
+"""新闻稿嵌入：HF 模型最后一层隐状态的掩码均值，按 doc_id 分片写出，支持断点续跑（接口文件 2）。
 
-输入：paths.news.embed_candidates（按 news_id 排序）。某种文本第一次运行时先生成输入表
-  <emb_dir>/_inputs/<text_type>.parquet：news_id, text（title；或 title + "\\n" + body，正文先截到前 BODY_CHARS 字符），
-  按 news_id 排序，行组 = shard_size；第 i 片 = 第 i 个行组（news_id 是哈希，所以每片都是随机样本）。
-输出：<emb_dir>/<model>/<text_type>/part-NNNNN.parquet：news_id string, emb fixed_size_list<float16, H>（接口文件 2）；
-  目录下 _meta.json 记录模型 commit、分词与池化设置。已存在的分片跳过；先写 .tmp 再 os.replace，不会留下半截分片。
-分批：按 token 长度降序，批内 padding 到最长，len(batch) * max_len <= batch_tokens 且 len(batch) <= max_batch。
-池化：最后一层隐状态按 attention_mask 做掩码平均（text/pooling.py，与 infra/smoke_embed.py 一致）；bf16 推理，float16 落盘。
-下一片的分词在后台线程里与当前片的 GPU 计算重叠。
+输入：docs.parquet（按 doc_id 排序）的全部附件。第一次运行时生成输入表 <emb_dir>/_inputs/<text_type><年份后缀>.parquet（doc_id, text），
+  行组 = shard_size，第 i 片 = 第 i 个行组。旁边的 .json 记下 docs.parquet 的大小与修改时间；docs 重建过就拒绝沿用旧输入表。
+文本类型：
+  head  标题 + 换行 + 叙述正文，由分词器截到 512 token（MiniLM 256，它的训练长度）；没有标题时只有正文。
+  full  标题 + 完整正文，切成同样长度的块，各块按 token 数加权平均。本轮只实现，不运行。
+输出：<emb_dir>/<model>/<text_type>/part-NNNNN.parquet：doc_id string, emb fixed_size_list<float16, H>；_meta.json 记录模型 commit 与设置。
+  已存在的分片跳过；先写 .tmp 再 os.replace，不会留下半截分片。
+分批：按 token 长度降序，len(batch) * max_len <= batch_tokens。bf16 推理，float16 落盘；含特殊 token 一起做均值池化。
 
-模型：--model 取 paths.yaml models 里的键（llama3_base、finbert、minilm）；ChronoBERT 用 --model chronobert --version YYYYMMDD
-  （model id = chronobert_prefix + version，输出目录 chronobert-YYYYMMDD）。--years Y0 Y1 只嵌入 ts_utc 年份在 [Y0, Y1] 的记录
-  （ChronoBERT 按年滚动：测试年 Y 用 (Y-1)1231 版本，只嵌入窗口 [Y-5, Y] 的 6 年），输入表名带年份后缀。
-  原文 max_len：MiniLM 256（模型训练长度），其余 512；标题一律 128。BERT 类模型含 [CLS]/[SEP] 一起做均值池化。
-
-增量（--delta <tag>）：候选集里尚无嵌入的 news_id（对照该目录现有全部分片）写成输入表 _inputs/<text>_delta-<tag>.parquet，
-  嵌入输出为 delta-<tag>-part-NNNNN.parquet，与原分片并存；聚合读目录下全部 *part-*.parquet。换数据源或补别名（BRK.B）后只嵌新来的新闻。
-
-试跑：python -m text.embed --model llama3_base --text-type title --limit 2000 --out <dir> --verify-readback
-放量：make embed（LLaMA3）/ make embed-small（FinBERT、MiniLM、ChronoBERT 四个版本）
+模型：--model 取 paths.yaml models 里的键；ChronoBERT 用 --model chronobert --version YYYYMMDD，输出目录 chronobert-YYYYMMDD，
+  只嵌入 2015 年到用这一版的最后一个测试年的文档（common/periods.py）。--years 可以另外指定受理年份（UTC）范围。
+增量：--delta <tag> 只嵌入该目录还没有的 doc_id，分片名 delta-<tag>-part-NNNNN.parquet，与原分片并存。
+试跑：python -m text.embed --model minilm --text-type head --limit 200 --out <dir> --verify-readback
+放量：make embed-all（text/embed_all.py）
 """
 from __future__ import annotations
 
@@ -40,51 +35,67 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from common import ROOT, load_paths, ncpu
+from common.periods import chronobert_years
+from filings.sources.edgar8k import DOCS_ROW_GROUP
 from text.batching import make_batches, padded_tokens, shard_name
 
-BODY_CHARS = 8000          # 512 token 约 2,000–2,500 字符；多留余量后再交给分词器截断
-TITLE_MAX_LEN = 128
-BODY_MAX_LEN = {"minilm": 256}   # 其余模型 512
-BODY_MAX_LEN_DEFAULT = 512
+TEXT_TYPES = ("head", "full")
+HEAD_CHARS = 8000          # 512 token 约 2,000–2,500 字符；多留余量后再交给分词器截断
+MAX_LEN, MAX_LEN_DEFAULT = {"minilm": 256}, 512
 SEED = 0
 
 
 # ------------------------------------------------------------------ 输入表
 def existing_ids(out_dir: Path) -> set[str]:
-    """该模型/文本目录下所有分片（含 delta）已有的 news_id。"""
+    """该模型/文本目录下所有分片（含 delta）已有的 doc_id。"""
     ids: set[str] = set()
     for f in out_dir.glob("*part-*.parquet"):
-        ids.update(pq.read_table(f, columns=["news_id"])["news_id"].to_pylist())
+        ids.update(pq.read_table(f, columns=["doc_id"])["doc_id"].to_pylist())
     return ids
 
 
-def build_inputs(candidates: Path, text_type: str, out: Path, shard_size: int, limit: int | None,
-                 years: tuple[int, int] | None = None, exclude_ids: set[str] | None = None) -> int:
-    """从候选集生成 (news_id, text) 输入表，按 news_id 排序、行组 = shard_size。返回行数。
-    years=(Y0, Y1) 只取该年份区间；exclude_ids 给定时只取其外的 news_id（增量）。"""
-    lf = pl.scan_parquet(str(candidates))
-    if years:
-        lf = lf.filter(pl.col("ts_utc").dt.year().is_between(years[0], years[1]))
-    if exclude_ids is not None:
-        lf = lf.filter(~pl.col("news_id").is_in(list(exclude_ids)))
-    if text_type == "title":
-        lf = lf.select("news_id", pl.col("title").alias("text"))
-    elif text_type == "body":
-        lf = (lf.filter(pl.col("has_body"))
-                .select("news_id", pl.concat_str([pl.col("title"), pl.lit("\n"), pl.col("body").str.slice(0, BODY_CHARS)]).alias("text")))
-    else:
+def doc_text(text_type: str) -> pl.Expr:
+    """模型看到的文本：标题 + 换行 + 正文；没有标题时只有正文。head 的正文先粗截到 HEAD_CHARS 字符。"""
+    if text_type not in TEXT_TYPES:
         raise ValueError(text_type)
-    if limit:
-        lf = lf.head(limit)
+    title, body = pl.col("title").fill_null(""), pl.col("body").fill_null("")
+    body = body.str.slice(0, HEAD_CHARS) if text_type == "head" else body
+    return pl.when(title == "").then(body).otherwise(pl.concat_str([title, pl.lit("\n"), body])).alias("text")
+
+
+def source_stamp(docs: Path) -> dict:
+    s = docs.stat()
+    return {"docs": str(docs), "bytes": s.st_size, "mtime_ns": s.st_mtime_ns}
+
+
+def build_inputs(docs: Path, text_type: str, out: Path, shard_size: int, limit: int | None = None,
+                 years: tuple[int, int] | None = None, exclude_ids: set[str] | None = None) -> int:
+    """docs.parquet → (doc_id, text) 输入表，按 doc_id 排序、行组 = shard_size。返回行数；0 行时不写文件。
+    years 按受理年份（UTC）取；事件日不早于受理日，所以事件日在 Y 年之内的文档都在 [.., Y] 里。"""
+    lf = pl.scan_parquet(str(docs))
+    if years:
+        lf = lf.filter(pl.col("ts_utc").dt.year().is_between(*years))
+    if exclude_ids is not None:
+        lf = lf.filter(~pl.col("doc_id").is_in(list(exclude_ids)))
+    lf = lf.select("doc_id", doc_text(text_type))
+    df = (lf.head(limit) if limit else lf).collect()
+    ids = df["doc_id"]
+    if not (ids.is_sorted() and ids.is_unique().all()):
+        raise ValueError(f"{docs}: doc_id must be sorted and unique")
+    if df.is_empty():
+        return 0
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp.parquet")
-    lf.sink_parquet(str(tmp), row_group_size=shard_size, maintain_order=True)
-    ids = pl.scan_parquet(str(tmp)).select("news_id").collect()["news_id"]
-    assert ids.is_sorted() and ids.n_unique() == len(ids), "input news_id must be sorted and unique"
-    if len(ids) == 0:
-        tmp.unlink(); return 0
+    df.write_parquet(tmp, row_group_size=shard_size)
     os.replace(tmp, out)
-    return len(ids)
+    out.with_suffix(".json").write_text(json.dumps(source_stamp(docs)))
+    return len(df)
+
+
+def check_inputs(inputs: Path, docs: Path) -> None:
+    """输入表必须来自现在这份 docs.parquet，否则新旧文本会混在同一个嵌入目录里。"""
+    if json.loads(inputs.with_suffix(".json").read_text()) != source_stamp(docs):
+        raise SystemExit(f"{inputs} was built from an older docs.parquet; embed new documents with --delta, or rebuild {inputs.parent.parent} (ask the user first)")
 
 
 # ------------------------------------------------------------------ 模型
@@ -125,9 +136,20 @@ def load_model(model_id: str, dtype: str = "bf16"):
     return tok, model
 
 
-def tokenize(tok, texts: list[str], max_len: int) -> list[list[int]]:
-    return tok(texts, add_special_tokens=True, truncation=True, max_length=max_len, padding=False,
-               return_attention_mask=False)["input_ids"]
+def tokenize(tok, texts: list[str], max_len: int, chunk: bool = False) -> tuple[list[list[int]], np.ndarray]:
+    """返回 (token 序列, 每个序列属于第几篇)。chunk=False：每篇截到 max_len；chunk=True：每篇切成若干块，每块都带特殊 token。"""
+    enc = tok(texts, add_special_tokens=True, truncation=True, max_length=max_len, padding=False, return_attention_mask=False, return_overflowing_tokens=chunk)
+    owner = np.asarray(enc["overflow_to_sample_mapping"]) if chunk else np.arange(len(texts))
+    return enc["input_ids"], owner
+
+
+def pool_chunks(emb: np.ndarray, owner: np.ndarray, tokens: list[int], n: int) -> np.ndarray:
+    """各块按 token 数加权平均成每篇一行（float16）。"""
+    w = np.asarray(tokens, dtype=np.float64)
+    total = np.bincount(owner, weights=w, minlength=n)
+    out = np.zeros((n, emb.shape[1]))
+    np.add.at(out, owner, emb.astype(np.float64) * w[:, None])
+    return (out / total[:, None]).astype(np.float16)
 
 
 def embed_shard(model, ids: list[list[int]], pad_id: int, batch_tokens: int, max_batch: int,
@@ -155,30 +177,30 @@ def embed_shard(model, ids: list[list[int]], pad_id: int, batch_tokens: int, max
     return out, {"tokens": int(sum(lengths)), "padded_tokens": padded_tokens(lengths, batches), "batches": len(batches)}
 
 
-def write_shard(path: Path, news_ids: list[str], emb: np.ndarray) -> None:
+def write_shard(path: Path, doc_ids: list[str], emb: np.ndarray) -> None:
     flat = pa.array(emb.reshape(-1))                     # float16 -> halffloat
     col = pa.FixedSizeListArray.from_arrays(flat, emb.shape[1])
-    table = pa.table({"news_id": pa.array(news_ids, pa.string()), "emb": col})
+    table = pa.table({"doc_id": pa.array(doc_ids, pa.string()), "emb": col})
     tmp = path.with_suffix(".parquet.tmp")
     pq.write_table(table, tmp, compression="zstd")
     os.replace(tmp, path)
 
 
-def verify_readback(path: Path, news_ids: list[str], emb: np.ndarray) -> dict:
+def verify_readback(path: Path, doc_ids: list[str], emb: np.ndarray) -> dict:
     """用 pyarrow、polars、DuckDB 各读一遍，核对形状、dtype、数值。"""
     import duckdb
     res = {}
     t = pq.read_table(path)
     a = np.stack(t["emb"].to_numpy(zero_copy_only=False))
-    res["pyarrow"] = {"dtype": str(a.dtype), "shape": list(a.shape), "ids_equal": t["news_id"].to_pylist() == news_ids,
+    res["pyarrow"] = {"dtype": str(a.dtype), "shape": list(a.shape), "ids_equal": t["doc_id"].to_pylist() == doc_ids,
                       "values_equal": bool(np.array_equal(a, emb))}
     d = pl.read_parquet(path)
     b = d["emb"].to_numpy()
-    res["polars"] = {"dtype": str(d.schema["emb"]), "shape": list(b.shape), "ids_equal": d["news_id"].to_list() == news_ids,
+    res["polars"] = {"dtype": str(d.schema["emb"]), "shape": list(b.shape), "ids_equal": d["doc_id"].to_list() == doc_ids,
                      "values_equal": bool(np.array_equal(b.astype(np.float16), emb))}
-    rows = duckdb.connect().execute(f"SELECT news_id, emb FROM read_parquet('{path}')").fetchall()
+    rows = duckdb.connect().execute(f"SELECT doc_id, emb FROM read_parquet('{path}')").fetchall()
     c = np.array([r[1] for r in rows], dtype=np.float32)
-    res["duckdb"] = {"dtype": "FLOAT[] (halffloat 无损上转)", "shape": list(c.shape), "ids_equal": [r[0] for r in rows] == news_ids,
+    res["duckdb"] = {"dtype": "FLOAT[] (halffloat 无损上转)", "shape": list(c.shape), "ids_equal": [r[0] for r in rows] == doc_ids,
                      "values_equal": bool(np.array_equal(c, emb.astype(np.float32)))}
     res["all_ok"] = all(v["ids_equal"] and v["values_equal"] for v in res.values() if isinstance(v, dict))
     return res
@@ -197,18 +219,19 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="llama3_base", help="paths.yaml models 里的键，或 chronobert（配 --version）")
     ap.add_argument("--version", default=None, help="chronobert 的知识截止日 YYYYMMDD")
-    ap.add_argument("--years", type=int, nargs=2, metavar=("Y0", "Y1"), default=None, help="只嵌入 ts_utc 年份在 [Y0, Y1] 的记录")
+    ap.add_argument("--years", type=int, nargs=2, metavar=("Y0", "Y1"), default=None, help="只嵌入受理年份在 [Y0, Y1] 的文档；chronobert 默认按版本取")
     ap.add_argument("--dtype", choices=["bf16", "fp32"], default="bf16")
-    ap.add_argument("--text-type", choices=["title", "body"], required=True)
+    ap.add_argument("--text-type", choices=TEXT_TYPES, required=True)
+    ap.add_argument("--docs", default=None, help="试跑：另一份 docs.parquet")
     ap.add_argument("--limit", type=int, default=None, help="只取前 N 条（试跑）")
     ap.add_argument("--out", default=None, help="输出根目录（默认 paths.emb_dir）；试跑时指向临时目录")
-    ap.add_argument("--shard-size", type=int, default=50_000)
+    ap.add_argument("--shard-size", type=int, default=DOCS_ROW_GROUP)
     ap.add_argument("--max-len", type=int, default=None)
     ap.add_argument("--batch-tokens", type=int, default=32_768, help="批内 padded token 预算；试跑 16k–64k 吞吐相同（约 9.9k tok/s），96k 反而变慢，32k 峰值显存 23.5 GB")
     ap.add_argument("--max-batch", type=int, default=1024)
     ap.add_argument("--max-pad-ratio", type=float, default=1.25, help="批内 padded/real token 上限")
     ap.add_argument("--verify-readback", action="store_true")
-    ap.add_argument("--delta", default=None, metavar="TAG", help="只嵌入该目录尚无嵌入的 news_id，分片名 delta-<TAG>-part-NNNNN.parquet")
+    ap.add_argument("--delta", default=None, metavar="TAG", help="只嵌入该目录尚无嵌入的 doc_id，分片名 delta-<TAG>-part-NNNNN.parquet")
     args = ap.parse_args()
 
     if args.limit and not args.out:
@@ -219,8 +242,10 @@ def main() -> None:
         model_id, model_key = paths["models"]["chronobert_prefix"] + args.version, f"chronobert-{args.version}"
     else:
         model_id, model_key = paths["models"][args.model], args.model
-    max_len = args.max_len or {"title": TITLE_MAX_LEN}.get(args.text_type, BODY_MAX_LEN.get(args.model, BODY_MAX_LEN_DEFAULT))
-    years = tuple(args.years) if args.years else None
+    max_len = args.max_len or MAX_LEN.get(args.model, MAX_LEN_DEFAULT)
+    chunk = args.text_type == "full"
+    years = tuple(args.years) if args.years else chronobert_years(args.version) if args.model == "chronobert" else None
+    docs = Path(args.docs or paths["filings"]["docs"])
     emb_root = Path(args.out or paths["emb_dir"])
     out_dir = emb_root / model_key / args.text_type
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -232,10 +257,11 @@ def main() -> None:
     if not inputs.exists():
         t0 = time.time()
         exclude = existing_ids(out_dir) if args.delta else None
-        n = build_inputs(Path(paths["news"]["embed_candidates"]), args.text_type, inputs, args.shard_size, args.limit, years, exclude)
+        n = build_inputs(docs, args.text_type, inputs, args.shard_size, args.limit, years, exclude)
         print(f"inputs {inputs}: {n:,} rows in {time.time() - t0:.1f}s" + (f" (excluded {len(exclude):,} existing)" if exclude is not None else ""), flush=True)
         if n == 0:
             print("nothing to embed"); return
+    check_inputs(inputs, docs)
     pf = pq.ParquetFile(inputs)
     n_shards, n_rows = pf.metadata.num_row_groups, pf.metadata.num_rows
     todo = [i for i in range(n_shards) if not (out_dir / (prefix + shard_name(i))).exists()]
@@ -250,7 +276,7 @@ def main() -> None:
         "hidden_size": model.config.hidden_size, "model_class": type(model).__name__,
         "dtype_infer": {"bf16": "bfloat16", "fp32": "float32"}[args.dtype], "dtype_store": "float16",
         "pooling": "masked mean of last_hidden_state", "add_special_tokens": True, "padding_side": "right",
-        "pad_token": tok.pad_token, "max_len": max_len, "text_type": args.text_type, "body_chars": BODY_CHARS,
+        "pad_token": tok.pad_token, "max_len": max_len, "text_type": args.text_type, "head_chars": HEAD_CHARS,
         "shard_size": args.shard_size, "batch_tokens": args.batch_tokens, "max_batch": args.max_batch, "max_pad_ratio": args.max_pad_ratio,
         "inputs": str(inputs), "n_rows": n_rows, "n_shards": n_shards, "seed": SEED, "limit": args.limit,
         "transformers": __import__("transformers").__version__, "torch": torch.__version__,
@@ -260,17 +286,17 @@ def main() -> None:
     (out_dir / meta_name).write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
 
     def load_and_tokenize(i: int):
-        rg = pf.read_row_group(i, columns=["news_id", "text"])
-        news_ids = rg["news_id"].to_pylist()
+        rg = pf.read_row_group(i, columns=["doc_id", "text"])
+        doc_ids = rg["doc_id"].to_pylist()
         texts = [t if t is not None else "" for t in rg["text"].to_pylist()]
-        return news_ids, tokenize(tok, texts, max_len)
+        return doc_ids, *tokenize(tok, texts, max_len, chunk)
 
     pool = ThreadPoolExecutor(max_workers=1)
     fut = pool.submit(load_and_tokenize, todo[0])
     t_start, done_tokens, done_secs = time.time(), 0, 0.0
     for k, i in enumerate(todo):
         t0 = time.time()
-        news_ids, ids = fut.result()
+        doc_ids, ids, owner = fut.result()
         t_tok = time.time() - t0
         if k + 1 < len(todo):
             fut = pool.submit(load_and_tokenize, todo[k + 1])
@@ -278,17 +304,19 @@ def main() -> None:
         t1 = time.time()
         emb, st = embed_shard(model, ids, tok.pad_token_id, args.batch_tokens, args.max_batch, args.max_pad_ratio)
         t_gpu = time.time() - t1
+        if chunk:
+            emb = pool_chunks(emb, owner, [len(x) for x in ids], len(doc_ids))
         assert np.isfinite(emb.astype(np.float32)).all(), f"non-finite embeddings in shard {i}"
-        write_shard(out_dir / (prefix + shard_name(i)), news_ids, emb)
+        write_shard(out_dir / (prefix + shard_name(i)), doc_ids, emb)
         secs = time.time() - t0
         done_tokens += st["tokens"]; done_secs += t_gpu
         tps = st["tokens"] / t_gpu
         eta = (len(todo) - k - 1) * (done_secs / (k + 1)) / 60
-        print(f"shard {i + 1}/{n_shards}  rows={len(ids):,}  tokens={st['tokens']:,}  padded={st['padded_tokens']:,}  "
+        print(f"shard {i + 1}/{n_shards}  rows={len(doc_ids):,}  tokens={st['tokens']:,}  padded={st['padded_tokens']:,}  "
               f"batches={st['batches']}  tok_wait={t_tok:.1f}s  gpu={t_gpu:.1f}s  total={secs:.1f}s  "
               f"{tps:,.0f} tok/s  peak_mem={torch.cuda.max_memory_allocated() / 1e9:.1f} GB  eta={eta:.1f} min", flush=True)
         if args.verify_readback and k == 0:
-            print("readback:", json.dumps(verify_readback(out_dir / (prefix + shard_name(i)), news_ids, emb), ensure_ascii=False), flush=True)
+            print("readback:", json.dumps(verify_readback(out_dir / (prefix + shard_name(i)), doc_ids, emb), ensure_ascii=False), flush=True)
     pool.shutdown()
     meta.update(finished_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                 tokens_per_sec_overall=round(done_tokens / max(done_secs, 1e-9)), wall_secs=round(time.time() - t_start, 1))

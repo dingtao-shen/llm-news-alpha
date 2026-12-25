@@ -1,6 +1,7 @@
 """事件研究：一个信号能否预测公告后的漂移（docs/plan.md C4）。样本是事件表的主样本，一个事件一行。
 
 - 五分组：断点用上一日历季度全部事件的分位数，公告当时就能算出；季度内分组只作稳健性。
+  文本信号每年换模型，量级会跳，所以第一季度的断点用当年模型给上年第四季度事件打的分（<signal>__prev_q4.parquet）。
 - Fama–MacBeth：每个日历季度一次截面回归，系数取均值，Newey–West t 值滞后 1 期。
 - 混合回归：季度固定效应，标准误按事件日聚类；按月聚类作稳健性。
 - 回归里信号和控制变量都换成季度内分位排名（−0.5 到 0.5），系数读作"从最低到最高排名，漂移差多少"。
@@ -61,9 +62,20 @@ def previous_quarter(df: pl.DataFrame, cols: list[str]) -> pl.DataFrame:
               .with_columns(pl.col("quarter") + 1))
 
 
-def add_groups(df: pl.DataFrame, cols: list[str]) -> pl.DataFrame:
-    """加 group（上一季度断点）、group_within（季度内）和各列的 <列>_pit（上一季度均值、标准差标准化）。"""
-    df = df.join(previous_quarter(df, cols), on="quarter", how="left", maintain_order="left")
+def quarter_index(day: pl.Expr) -> pl.Expr:
+    return (day.dt.year() * 4 + day.dt.quarter()).cast(pl.Int32)
+
+
+def add_groups(df: pl.DataFrame, cols: list[str], prev_q4: pl.DataFrame | None = None) -> pl.DataFrame:
+    """加 group（上一季度断点）、group_within（季度内）和各列的 <列>_pit（上一季度均值、标准差标准化）。
+    prev_q4（quarter, signal）：给出时，第一季度的信号断点只取自它；缺了就没有分组，不退回旧模型的分数。"""
+    prev = previous_quarter(df, cols)
+    if prev_q4 is not None:
+        own = ["quarter", *(c for c in prev.columns if c.startswith("_signal_"))]
+        first = pl.col("quarter") % 4 == 1
+        signal = pl.concat([prev.filter(~first).select(own), previous_quarter(prev_q4, ["signal"]).filter(first).select(own)])
+        prev = prev.drop(own[1:]).join(signal, on="quarter", how="full", coalesce=True)
+    df = df.join(prev, on="quarter", how="left", maintain_order="left")
     known = pl.col("signal").is_not_null() & pl.col("_signal_q1").is_not_null()
     rank = pl.col("signal").rank("ordinal").over("quarter")
     n = pl.col("signal").count().over("quarter")
@@ -84,7 +96,7 @@ def add_size(df: pl.DataFrame, mcap: pl.DataFrame | None) -> pl.DataFrame:
     return df.with_columns(((pl.col("mcap").rank("ordinal").over("quarter") - 1) * 3 // n + 1).cast(pl.Int32).alias("size")).drop("_i", "_d", "mcap")
 
 
-def build_table(signal: str, period: str, events: pl.DataFrame, labels: pl.DataFrame, sue: pl.DataFrame, pred: pl.DataFrame | None = None, mcap: pl.DataFrame | None = None) -> pl.DataFrame:
+def build_table(signal: str, period: str, events: pl.DataFrame, labels: pl.DataFrame, sue: pl.DataFrame, pred: pl.DataFrame | None = None, prev_q4: pl.DataFrame | None = None, mcap: pl.DataFrame | None = None) -> pl.DataFrame:
     """主样本事件 + signal + 控制变量 + 分组 + 漂移标签。断点用时期之外的上一季度信号，但漂移只读时期之内的。"""
     check_period(signal, period)
     ev = main_sample(events).select("event_id", "cik", "ticker", "day0", "timing", "fiscal_period_end", "late_filing").sort("day0", "ticker")
@@ -93,11 +105,12 @@ def build_table(signal: str, period: str, events: pl.DataFrame, labels: pl.DataF
     if signal in BASELINES:
         ev = ev.with_columns(pl.col(signal).alias("signal"))
     else:
-        if pred is None:
-            raise ValueError(f"{signal}: predictions are required for a text signal")
+        if pred is None or prev_q4 is None:
+            raise ValueError(f"{signal}: a text signal needs its predictions and the previous fourth quarter scored by each year's model")
+        prev_q4 = prev_q4.select(quarter_index(pl.col("datetime")).alias("quarter"), pl.col("score").alias("signal"))
         ev = ev.join(pred.select(pl.col("datetime").alias("day0"), pl.col("instrument").alias("ticker"), pl.col("score").alias("signal")), on=["day0", "ticker"], how="left", maintain_order="left")
-    ev = ev.with_columns((pl.col("day0").dt.year() * 4 + pl.col("day0").dt.quarter()).cast(pl.Int32).alias("quarter"))
-    ev = add_size(add_groups(ev, ["signal", "car01", "sue"]), mcap).filter(in_period(pl.col("day0"), period) & pl.col("signal").is_not_null())
+    ev = ev.with_columns(quarter_index(pl.col("day0")).alias("quarter"))
+    ev = add_size(add_groups(ev, ["signal", "car01", "sue"], None if signal in BASELINES else prev_q4), mcap).filter(in_period(pl.col("day0"), period) & pl.col("signal").is_not_null())
     drift = labels.filter(in_period(pl.col("datetime"), period)).select(pl.col("datetime").alias("day0"), pl.col("instrument").alias("ticker"), *DRIFTS)
     return ev.join(drift, on=["day0", "ticker"], how="left", maintain_order="left")
 
@@ -260,9 +273,9 @@ def main() -> None:
     mcap = read(paths["market_cap"]) if Path(paths["market_cap"]).exists() else None
     for s in args.signal:
         base = s in BASELINES
-        pred = None if base else read(Path(paths["pred_dir"]) / f"{s}.parquet")
+        pred, prev_q4 = (None, None) if base else (read(Path(paths["pred_dir"]) / f"{s}{x}.parquet") for x in ("", "__prev_q4"))
         res = ROOT / paths["results"] / "edgar" / ("baselines" if base else "signals")
-        r = study(s, args.period, build_table(s, args.period, events, labels, sue, pred, mcap), labels, res)
+        r = study(s, args.period, build_table(s, args.period, events, labels, sue, pred, prev_q4, mcap), labels, res)
         head = next(x for x in r["regressions"] if x["drift"] == "drift_2_60" and x["method"].startswith("季度"))
         print(f"{s} {args.period}: {r['events']:,} events; drift_2_60 Fama–MacBeth {f(head['coef'])} (t {f(head['t'], 't')}) -> {res / f'{s}__{args.period}.md'}", flush=True)
 

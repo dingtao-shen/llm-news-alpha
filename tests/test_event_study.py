@@ -22,9 +22,14 @@ def w():
     return events, labels, pred, sue, mcap
 
 
+def q4(pred):
+    """每年模型相同时，上年第四季度的分数就是它自己。"""
+    return pred.filter(pl.col("datetime").dt.quarter() == 4)
+
+
 def table(w, signal="finbert__head", period="selection"):
     events, labels, pred, sue, mcap = w
-    return es.build_table(signal, period, events, labels, sue, pred, mcap)
+    return es.build_table(signal, period, events, labels, sue, pred, q4(pred), mcap)
 
 
 def test_known_coefficients_are_recovered(w):
@@ -74,8 +79,24 @@ def test_breakpoints_come_from_the_previous_quarter(w):
     # 改动同季其他公司的信号，不影响一家公司的分组；季度内分组会变
     one = this["ticker"][0]
     bumped = pred.with_columns(pl.when((pl.col("datetime") >= D(2021, 4, 1)) & (pl.col("datetime") < D(2021, 7, 1)) & (pl.col("instrument") != one)).then(pl.col("score") + 5).otherwise(pl.col("score")).alias("score"))
-    b = es.build_table("finbert__head", "selection", events, labels, sue, bumped, mcap).filter((pl.col("quarter") == q) & (pl.col("ticker") == one)).row(0, named=True)
+    b = es.build_table("finbert__head", "selection", events, labels, sue, bumped, q4(bumped), mcap).filter((pl.col("quarter") == q) & (pl.col("ticker") == one)).row(0, named=True)
     assert b["group"] == this["group"][0] and b["group_within"] == 1
+
+
+def test_yearly_model_changes_do_not_distort_first_quarter_groups(w):
+    """2021 年的模型把分数压到十分之一：用当年模型给 2020 年四季度重新打分后，分组与没有变化时一样。"""
+    events, labels, pred, sue, mcap = w
+    y = pl.col("datetime").dt.year()
+    shrunk = pred.with_columns(pl.when(y == 2021).then(pl.col("score") / 10).otherwise(pl.col("score")).alias("score"))
+    lead = q4(pred).with_columns(pl.when(y == 2020).then(pl.col("score") / 10).otherwise(pl.col("score")).alias("score"))
+    base, fixed, naive = table(w), es.build_table("finbert__head", "selection", events, labels, sue, shrunk, lead, mcap), es.build_table("finbert__head", "selection", events, labels, sue, shrunk, q4(pred), mcap)
+    q1 = pl.col("quarter") == 2021 * 4 + 1
+    assert fixed["group"].equals(base["group"]) and np.allclose(fixed.filter(q1)["signal_pit"], base.filter(q1)["signal_pit"])
+    assert naive.filter(q1)["group"].is_in([1, 5]).sum() == 0                         # 直接用旧模型的分数：没有一个事件进得了两端
+    none = es.build_table("finbert__head", "selection", events, labels, sue, pred, q4(pred).filter(y != 2020), mcap)
+    assert none.filter(q1)["group"].null_count() == len(none.filter(q1)) and none.filter(~q1)["group"].equals(base.filter(~q1)["group"])
+    with pytest.raises(ValueError, match="previous fourth quarter"):
+        es.build_table("finbert__head", "selection", events, labels, sue, pred)
 
 
 def test_paths_end_at_the_label(w):
@@ -92,7 +113,7 @@ def test_size_is_known_before_the_event(w):
     events, labels, pred, sue, mcap = w
     t = table(w).sort("ticker")
     assert t.filter(pl.col("ticker") == "T000")["size"].unique().to_list() == [1] and t.filter(pl.col("ticker") == "T059")["size"].unique().to_list() == [3]
-    late = es.build_table("finbert__head", "selection", events, labels, sue, pred, mcap.join(events.select(pl.col("day0").alias("datetime"), pl.col("ticker").alias("instrument")), on=["datetime", "instrument"], how="semi"))
+    late = es.build_table("finbert__head", "selection", events, labels, sue, pred, q4(pred), mcap.join(events.select(pl.col("day0").alias("datetime"), pl.col("ticker").alias("instrument")), on=["datetime", "instrument"], how="semi"))
     assert late["size"].null_count() == len(late)                                    # 只有事件日当天的市值：不能用
 
 
@@ -114,7 +135,7 @@ def test_text_signal_never_reads_drift_after_the_selection_period(w):
     """把确认期的漂移换成会报错的值：文本信号的结果不变。"""
     events, labels, pred, sue, mcap = w
     poisoned = labels.with_columns(pl.when(pl.col("datetime") >= D(2024, 1, 1)).then(float("inf")).otherwise(pl.col(c)).alias(c) for c in es.DRIFTS)
-    a, b = table(w), es.build_table("finbert__head", "selection", events, poisoned, sue, pred, mcap)
+    a, b = table(w), es.build_table("finbert__head", "selection", events, poisoned, sue, pred, q4(pred), mcap)
     assert a.equals(b)
 
 

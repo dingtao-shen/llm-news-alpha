@@ -1,17 +1,14 @@
-"""模块 3 任务 5：股票-日聚合。同一 (feature_day, ticker) 的多篇新闻嵌入取均值，记录 news_cnt、有时刻条数、有正文条数、in_sp500。
+"""事件嵌入：每个主样本事件取其主文档的嵌入（接口文件 1 + 2），按事件日年份分片，供 Ridge 读取。
 
-输入：news_clean.parquet（接口文件 1）+ emb_dir/<model>/<text_type>/part-*.parquet（接口文件 2，以 news_id 为键）。
-输出：agg_dir/<model>/<text_type>/<cutoff>/year=YYYY.parquet：datetime, instrument, emb(fixed_size_list<float16,H>), news_cnt, n_timed, n_body, in_sp500。
-cutoff=main 用 feature_day（9:00 ET 主口径），cutoff=1600 用 feature_day_1600。
-实现：把该模型该文本的全部分片读进内存（LLaMA3 标题 4.1 GB float16），按年 gather 后用 np.add.reduceat 求组均值（float32 累加）。
-运行：python -m models.aggregate --model llama3_base --text-type title [--cutoff main|1600]
+输出：agg_dir/<model>/<text_type>/year=YYYY.parquet：datetime（= day0）, instrument, doc_id, emb(fixed_size_list)。
+ChronoBERT 每一版只覆盖到用它的最后一个测试年。应有嵌入的事件缺了任何一个都报错，不悄悄丢事件。
+--all：全部模型，再加 LLaMA3 的 PCA-256（models/pca_export.py）。
+运行：make aggregate
 """
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import time
 from pathlib import Path
 
 import numpy as np
@@ -19,82 +16,79 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from common import load_paths
+from common import guard, load_paths
+from common.periods import chronobert_years
+from filings.events import main_sample
+from text.embed_all import JOBS, job_dir
 
 
-def load_embeddings(emb_dir: Path) -> tuple[pl.DataFrame, np.ndarray]:
-    files = sorted(glob.glob(str(emb_dir / "*part-*.parquet")))     # 含 delta-<tag>-part-*.parquet 增量分片
-    assert files, f"no shards in {emb_dir}"
+def load_embeddings(emb_dir: Path, doc_ids: set[str]) -> tuple[pl.DataFrame, np.ndarray]:
+    """只保留 doc_ids 里的行。返回 (doc_id, row) 与矩阵。"""
     ids, mats = [], []
-    for f in files:
+    for f in sorted(emb_dir.glob("*part-*.parquet")):
         t = pq.read_table(f)
-        ids.extend(t["news_id"].to_pylist())
-        mats.append(np.stack(t["emb"].to_numpy(zero_copy_only=False)))
-    emb = np.concatenate(mats)
-    df = pl.DataFrame({"news_id": ids, "row": np.arange(len(ids), dtype=np.int64)}).unique(subset=["news_id"], keep="first")
-    return df, emb
+        keep = np.array([d in doc_ids for d in t["doc_id"].to_pylist()], dtype=bool)
+        if keep.any():
+            t = t.filter(pa.array(keep))
+            ids += t["doc_id"].to_pylist(); mats.append(np.stack(t["emb"].to_numpy(zero_copy_only=False)))
+    if not ids:
+        raise FileNotFoundError(f"no embeddings for these events in {emb_dir}")
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{emb_dir}: the same doc_id appears in more than one shard")
+    return pl.DataFrame({"doc_id": ids, "row": np.arange(len(ids))}), np.concatenate(mats)
 
 
-def group_mean(emb: np.ndarray, rows: np.ndarray, keys: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray]:
-    """keys 与 rows 同长；按 (datetime, instrument) 分组求均值。返回 (组键与计数, 均值矩阵 float16)。"""
-    order = np.lexsort((keys["instrument"].to_numpy(), keys["datetime"].to_numpy()))
-    k = keys[order]; r = rows[order]
-    change = np.ones(len(k), dtype=bool)
-    change[1:] = (k["datetime"].to_numpy()[1:] != k["datetime"].to_numpy()[:-1]) | (k["instrument"].to_numpy()[1:] != k["instrument"].to_numpy()[:-1])
-    starts = np.flatnonzero(change)
-    x = emb[r].astype(np.float32)
-    sums = np.add.reduceat(x, starts, axis=0)
-    cnt = np.diff(np.append(starts, len(k)))
-    mean = (sums / cnt[:, None]).astype(np.float16)
-    g = k[starts].with_columns(pl.Series("news_cnt", cnt.astype(np.int32)))
-    for col in ("is_timed", "has_body", "in_sp500"):
-        v = k[col].to_numpy().astype(np.int32)
-        g = g.with_columns(pl.Series({"is_timed": "n_timed", "has_body": "n_body", "in_sp500": "n_in"}[col], np.add.reduceat(v, starts)))
-    g = g.with_columns((pl.col("n_in") > 0).alias("in_sp500")).drop("n_in", "is_timed", "has_body")
-    return g, mean
+def write_year(path: Path, keys: pl.DataFrame, emb: np.ndarray) -> None:
+    """keys：datetime、instrument、doc_id，与 emb 同序。"""
+    col = pa.FixedSizeListArray.from_arrays(pa.array(np.ascontiguousarray(emb).reshape(-1)), emb.shape[1])
+    table = pa.table({"datetime": pa.array(keys["datetime"].to_list(), pa.date32()), "instrument": pa.array(keys["instrument"].to_list(), pa.string()),
+                      "doc_id": pa.array(keys["doc_id"].to_list(), pa.string()), "emb": col})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".parquet.tmp"); pq.write_table(table, tmp, compression="zstd"); tmp.replace(path)
 
 
-def write_year(path: Path, g: pl.DataFrame, mean: np.ndarray) -> None:
-    flat = pa.array(mean.reshape(-1))
-    col = pa.FixedSizeListArray.from_arrays(flat, mean.shape[1])
-    table = pa.table({"datetime": pa.array(g["datetime"].to_list(), pa.date32()), "instrument": pa.array(g["instrument"].to_list(), pa.string()),
-                      "emb": col, "news_cnt": pa.array(g["news_cnt"].to_list(), pa.int32()), "n_timed": pa.array(g["n_timed"].to_list(), pa.int32()),
-                      "n_body": pa.array(g["n_body"].to_list(), pa.int32()), "in_sp500": pa.array(g["in_sp500"].to_list(), pa.bool_())})
-    tmp = path.with_suffix(".parquet.tmp")
-    pq.write_table(table, tmp, compression="zstd")
-    tmp.replace(path)
+def read_year(path: Path) -> tuple[pl.DataFrame, np.ndarray]:
+    t = pq.read_table(path)
+    return pl.from_arrow(t.select(["datetime", "instrument", "doc_id"])), np.stack(t["emb"].to_numpy(zero_copy_only=False))
 
 
-def aggregate(clean: pl.DataFrame, emb_ids: pl.DataFrame, emb: np.ndarray, out_dir: Path, day_col: str) -> dict:
-    df = (clean.select("news_id", "ticker", pl.col(day_col).alias("datetime"), (pl.col("time_precision") == "second").alias("is_timed"), "has_body", "in_sp500")
-               .join(emb_ids, on="news_id", how="inner").rename({"ticker": "instrument"}))
-    missing = len(clean) - len(df)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stats = {"clean_rows": len(clean), "rows_without_embedding": missing, "years": {}}
-    for (year,), part in df.group_by(pl.col("datetime").dt.year(), maintain_order=True):
-        g, mean = group_mean(emb, part["row"].to_numpy(), part.select("datetime", "instrument", "is_timed", "has_body", "in_sp500"))
-        write_year(out_dir / f"year={year}.parquet", g, mean)
-        stats["years"][int(year)] = {"news_rows": len(part), "stock_days": len(g), "stock_days_in_sp500": int(g["in_sp500"].sum()),
-                                     "mean_news_per_day": round(float(g["news_cnt"].mean()), 3)}
+def event_keys(events: pl.DataFrame) -> pl.DataFrame:
+    return main_sample(events).select(pl.col("day0").alias("datetime"), pl.col("ticker").alias("instrument"), "doc_id").sort("datetime", "instrument")
+
+
+def aggregate(events: pl.DataFrame, emb_dir: Path, out_dir: Path, last_year: int | None = None) -> dict:
+    keys = event_keys(events).filter(pl.lit(True) if last_year is None else pl.col("datetime").dt.year() <= last_year)
+    rows, emb = load_embeddings(emb_dir, set(keys["doc_id"]))
+    j = keys.join(rows, on="doc_id", how="left", maintain_order="left")
+    lost = j.filter(pl.col("row").is_null())
+    if len(lost):
+        raise ValueError(f"{emb_dir}: {len(lost)} of {len(j)} events have no embedding, e.g. {lost['doc_id'].head(3).to_list()}")
+    years = {}
+    for (y,), g in j.group_by(pl.col("datetime").dt.year(), maintain_order=True):
+        write_year(out_dir / f"year={y}.parquet", g, emb[g["row"].to_numpy()])
+        years[int(y)] = len(g)
+    stats = {"events": len(j), "hidden": int(emb.shape[1]), "years": years}
+    (out_dir / "_meta.json").write_text(json.dumps(stats, indent=1) + "\n")
     return stats
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="llama3_base")
-    ap.add_argument("--text-type", choices=["title", "body"], required=True)
-    ap.add_argument("--cutoff", choices=["main", "1600"], default="main")
+    from models.pca_export import export
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--model", default=None, help="嵌入目录名，如 finbert、chronobert-20191231"); ap.add_argument("--all", action="store_true")
+    ap.add_argument("--text-type", default="head"); ap.add_argument("--overwrite", action="store_true", help="重算已有的产物（先问用户）")
     args = ap.parse_args()
+    if bool(args.model) == args.all:
+        ap.error("pass either --model or --all")
     paths = load_paths()
-    t0 = time.time()
-    emb_ids, emb = load_embeddings(Path(paths["emb_dir"]) / args.model / args.text_type)
-    print(f"embeddings: {emb.shape} loaded in {time.time() - t0:.1f}s", flush=True)
-    clean = pl.read_parquet(paths["news"]["clean"], columns=["news_id", "ticker", "feature_day", "feature_day_1600", "time_precision", "has_body", "in_sp500"])
-    out_dir = Path(paths["agg_dir"]) / args.model / args.text_type / args.cutoff
-    stats = aggregate(clean, emb_ids, emb, out_dir, "feature_day" if args.cutoff == "main" else "feature_day_1600")
-    stats.update(model=args.model, text_type=args.text_type, cutoff=args.cutoff, hidden=int(emb.shape[1]), secs=round(time.time() - t0, 1))
-    (out_dir / "_meta.json").write_text(json.dumps(stats, indent=2) + "\n")
-    print(json.dumps(stats, indent=2))
+    emb_root, agg_root, events = Path(paths["emb_dir"]), Path(paths["agg_dir"]), pl.read_parquet(paths["filings"]["events"])
+    for name in [job_dir(*j) for j in JOBS] if args.all else [args.model]:
+        out = agg_root / name / args.text_type
+        guard(out / "_meta.json", args.overwrite)
+        s = aggregate(events, emb_root / name / args.text_type, out, chronobert_years(name.split("-")[1])[1] if name.startswith("chronobert-") else None)
+        print(f"{name}/{args.text_type}: {s['events']:,} events, {s['hidden']} dimensions, years {min(s['years'])}–{max(s['years'])}", flush=True)
+    if args.all:
+        print(export(agg_root, Path(paths["pca_dir"]), "llama3_base", args.text_type, overwrite=args.overwrite))
 
 
 if __name__ == "__main__":

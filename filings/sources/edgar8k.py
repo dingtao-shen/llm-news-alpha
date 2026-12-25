@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from common import load_paths, ncpu
+from common import guard, load_paths, ncpu
 from data.cik_map import PERIODIC_FORMS, load_share_classes, representative
 from filings.align import event_days, load_calendar_from_prices, to_et
 from filings.edgar_client import WWW, EdgarClient, SecClient, SecError
@@ -300,11 +300,6 @@ def write_docs(docs: pl.DataFrame, heads: pl.DataFrame, quality: pl.DataFrame, p
         tmp = out.with_suffix(".tmp")
         df.write_parquet(tmp, row_group_size=DOCS_ROW_GROUP, compression="zstd")
         tmp.replace(out)
-
-
-def guard(path: Path, overwrite: bool) -> None:
-    if path.exists() and not overwrite:
-        raise SystemExit(f"{path} already exists; pass --overwrite to rebuild it (ask the user first)")
 
 
 def main() -> None:

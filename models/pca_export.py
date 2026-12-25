@@ -1,10 +1,7 @@
-"""模块 3 任务 7：PCA 只在 2015–2018 的股票-日聚合嵌入上拟合一次，导出 256 维（MLP / 随机森林）与 64 维（Qlib）特征。
+"""LLaMA3 事件嵌入的 PCA-256：只在 2015–2018 年的事件上拟合一次，早于所有验证年（2019 起）和测试年，对每个滚动窗口都没有泄漏。
 
-- 拟合期早于所有验证期与测试期（最早的验证年是 2019），对每个滚动窗口都没有泄漏；均值与主成分只用拟合期。
-- 输入：agg_dir/<model>/<text_type>/<cutoff>/year=YYYY.parquet（in_sp500 行）；输出：pca_dir/<model>/<text_type>/<cutoff>/{pca_model.npz, year=YYYY.parquet}
-  （datetime, instrument, pc_0..pc_{k-1} float32 的两套列：pc256_*、pc64_* 用同一组主成分，64 维就是前 64 个）。
-- 诊断：累计解释方差（64 / 256 维）、第一主成分与标题 / 正文长度、news_cnt 的相关（检查 PC1 是否只在度量文本长度）。
-运行：python -m models.pca_export --model llama3_base --text-type body [--cutoff main]
+输出与事件嵌入同一格式：agg_dir/<model>-pca<k>/<text_type>/year=YYYY.parquet，Ridge 把它当成另一个模型读；主成分存 pca_dir/<model>/<text_type>/pca_model.npz。
+768 维以内的模型直接用全维，不做 PCA。运行：make aggregate（末尾自动做），或 python -m models.pca_export --model llama3_base
 """
 from __future__ import annotations
 
@@ -13,33 +10,23 @@ import json
 from pathlib import Path
 
 import numpy as np
-import polars as pl
-import pyarrow as pa
-import pyarrow.parquet as pq
 
-from common import ROOT, load_paths
+from common import guard, load_paths
+from models.aggregate import read_year, write_year
 
 FIT_YEARS = (2015, 2018)
 K_MAX = 256
 
 
-def load_year(agg_dir: Path, year: int, only_sp500: bool = True) -> tuple[pl.DataFrame, np.ndarray]:
-    t = pq.read_table(agg_dir / f"year={year}.parquet")
-    keys = pl.from_arrow(t.select(["datetime", "instrument", "news_cnt", "n_body", "in_sp500"]))
-    emb = np.stack(t["emb"].to_numpy(zero_copy_only=False)).astype(np.float32)
-    if only_sp500:
-        m = keys["in_sp500"].to_numpy(); keys, emb = keys.filter(pl.col("in_sp500")), emb[m]
-    return keys, emb
-
-
 def fit_pca(X: np.ndarray, k: int = K_MAX, seed: int = 0) -> dict:
     """中心化后做截断 SVD（随机化），返回 mean、components(k×P)、explained_variance_ratio。"""
     from sklearn.utils.extmath import randomized_svd
+    if len(X) <= k:
+        raise ValueError(f"PCA-{k} needs more than {k} events, got {len(X)}")
     mu = X.mean(0)
-    Xc = X - mu
-    U, S, Vt = randomized_svd(Xc.astype(np.float64), n_components=k, n_iter=5, random_state=seed)
-    total_var = float((Xc.astype(np.float64) ** 2).sum() / (len(X) - 1))
-    evr = (S ** 2) / (len(X) - 1) / total_var
+    Xc = (X - mu).astype(np.float64)
+    _, S, Vt = randomized_svd(Xc, n_components=k, n_iter=5, random_state=seed)
+    evr = S ** 2 / (Xc ** 2).sum()
     return {"mean": mu.astype(np.float32), "components": Vt.astype(np.float32), "explained_variance_ratio": evr.astype(np.float32),
             "n_fit": len(X), "fit_years": list(FIT_YEARS), "seed": seed}
 
@@ -48,44 +35,35 @@ def transform(X: np.ndarray, pca: dict) -> np.ndarray:
     return (X - pca["mean"]) @ pca["components"].T
 
 
+def export(agg_root: Path, pca_root: Path, model: str, text_type: str, k: int = K_MAX, overwrite: bool = False) -> dict:
+    src, out, store = agg_root / model / text_type, agg_root / f"{model}-pca{k}" / text_type, pca_root / model / text_type
+    guard(out / "_meta.json", overwrite)
+    years = sorted(int(p.stem.split("=")[1]) for p in src.glob("year=*.parquet"))
+    fit = range(FIT_YEARS[0], FIT_YEARS[1] + 1)
+    if not set(fit) <= set(years):
+        raise FileNotFoundError(f"{src}: the fit years {FIT_YEARS} are not all there")
+    X = np.concatenate([read_year(src / f"year={y}.parquet")[1] for y in fit]).astype(np.float32)
+    pca = fit_pca(X, k)
+    Z, evr = transform(X, pca), pca["explained_variance_ratio"]
+    meta = {"model": model, "text_type": text_type, "k": k, "fit_years": list(FIT_YEARS), "n_fit": len(X), "variance_explained_64": float(evr[:64].sum()),
+            "variance_explained": float(evr.sum()), "pc1_corr_norm": float(np.corrcoef(Z[:, 0], np.linalg.norm(X, axis=1))[0, 1]), "years": {}}
+    for y in years:
+        keys, E = read_year(src / f"year={y}.parquet")
+        write_year(out / f"year={y}.parquet", keys, transform(E.astype(np.float32), pca).astype(np.float32))
+        meta["years"][y] = len(keys)
+    store.mkdir(parents=True, exist_ok=True)
+    np.savez(store / "pca_model.npz", **{n: v for n, v in pca.items() if isinstance(v, np.ndarray)})
+    (out / "_meta.json").write_text(json.dumps(meta, indent=1) + "\n")
+    return meta
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="llama3_base"); ap.add_argument("--text-type", default="body"); ap.add_argument("--cutoff", default="main")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--model", default="llama3_base"); ap.add_argument("--text-type", default="head"); ap.add_argument("--k", type=int, default=K_MAX)
+    ap.add_argument("--overwrite", action="store_true", help="重算已有的产物（先问用户）")
     args = ap.parse_args()
     paths = load_paths()
-    agg_dir = Path(paths["agg_dir"]) / args.model / args.text_type / args.cutoff
-    out_dir = Path(paths["pca_dir"]) / args.model / args.text_type / args.cutoff; out_dir.mkdir(parents=True, exist_ok=True)
-    years = sorted(int(p.stem.split("=")[1]) for p in agg_dir.glob("year=*.parquet"))
-    fit_keys, fit_X = [], []
-    for y in range(FIT_YEARS[0], FIT_YEARS[1] + 1):
-        k, X = load_year(agg_dir, y); fit_keys.append(k); fit_X.append(X)
-    fit_keys, fit_X = pl.concat(fit_keys), np.concatenate(fit_X)
-    pca = fit_pca(fit_X)
-    np.savez(out_dir / "pca_model.npz", **{k: v for k, v in pca.items() if isinstance(v, np.ndarray)})
-    Z = transform(fit_X, pca)
-    evr = pca["explained_variance_ratio"]
-    diag = {"n_fit": int(len(fit_X)), "P": int(fit_X.shape[1]), "cum_evr_64": float(evr[:64].sum()), "cum_evr_256": float(evr.sum()),
-            "pc1_corr_news_cnt": float(np.corrcoef(Z[:, 0], fit_keys["news_cnt"].to_numpy())[0, 1]),
-            "pc1_corr_n_body": float(np.corrcoef(Z[:, 0], fit_keys["n_body"].to_numpy())[0, 1]),
-            "pc1_corr_emb_norm": float(np.corrcoef(Z[:, 0], np.linalg.norm(fit_X, axis=1))[0, 1])}
-    for y in years:
-        k, X = load_year(agg_dir, y)
-        Zy = transform(X, pca).astype(np.float32)
-        cols = {"datetime": pa.array(k["datetime"].to_list(), pa.date32()), "instrument": pa.array(k["instrument"].to_list(), pa.string()),
-                "news_cnt": pa.array(k["news_cnt"].to_list(), pa.int32())}
-        for i in range(K_MAX):
-            cols[f"pc_{i}"] = pa.array(Zy[:, i])
-        pq.write_table(pa.table(cols), out_dir / f"year={y}.parquet", compression="zstd")
-    (out_dir / "_meta.json").write_text(json.dumps({**diag, "fit_years": list(FIT_YEARS), "k_max": K_MAX, "model": args.model, "text_type": args.text_type,
-                                                    "cutoff": args.cutoff, "note": "pc64 = 前 64 个主成分；64 维就是 pc_0..pc_63"}, indent=2) + "\n")
-    res = ROOT / paths["results"] / "ridge"; res.mkdir(parents=True, exist_ok=True)
-    line = (f"| {args.model} | {args.text_type} | {args.cutoff} | {diag['n_fit']:,} | {diag['cum_evr_64']:.1%} | {diag['cum_evr_256']:.1%} | "
-            f"{diag['pc1_corr_news_cnt']:+.2f} | {diag['pc1_corr_n_body']:+.2f} | {diag['pc1_corr_emb_norm']:+.2f} |")
-    f = res / "pca_summary.md"
-    if not f.exists():
-        f.write_text("# PCA（只在 2015–2018 拟合）\n\n| 模型 | 文本 | 口径 | 拟合样本 | 64 维累计解释方差 | 256 维 | PC1 与 news_cnt 相关 | PC1 与 n_body | PC1 与嵌入范数 |\n| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
-    f.write_text(f.read_text() + line + "\n")
-    print(json.dumps(diag, indent=2)); print(line)
+    print(json.dumps(export(Path(paths["agg_dir"]), Path(paths["pca_dir"]), args.model, args.text_type, args.k, args.overwrite), indent=1))
 
 
 if __name__ == "__main__":

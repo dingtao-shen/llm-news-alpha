@@ -38,6 +38,12 @@ def load_paths() -> dict[str, Any]:
     return cfg
 
 
+def guard(path: Path, overwrite: bool = False) -> None:
+    """产物已存在时退出，不悄悄覆盖（CLAUDE.md 规则 2）。"""
+    if path.exists() and not overwrite:
+        raise SystemExit(f"{path} already exists; pass --overwrite to rebuild it (ask the user first)")
+
+
 def ncpu() -> int:
     """并行度：env.sh 按 cgroup 配额算出的 NCPU；读不到时退回 4（不要用 os.cpu_count()）。"""
     return int(os.environ.get("NCPU", "4"))
