@@ -99,6 +99,13 @@ def test_yearly_model_changes_do_not_distort_first_quarter_groups(w):
         es.build_table("finbert__head", "selection", events, labels, sue, pred)
 
 
+def test_too_few_events_for_groups_is_a_clear_error(w, tmp_path):
+    t = table(w)
+    with pytest.raises(ValueError, match="no event has a quintile group"):
+        es.study("finbert__head", "selection", t.with_columns(pl.lit(None, dtype=pl.Int32).alias("group")), w[1], tmp_path / "r")
+    assert not (tmp_path / "r").exists()
+
+
 def test_paths_end_at_the_label(w):
     events, labels, *_ = w
     t = table(w)

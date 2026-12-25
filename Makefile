@@ -10,7 +10,8 @@ BG := bash infra/run_bg.sh
 .PHONY: help bootstrap check-env verify-llama smoke-embed smoke-vllm smoke lock test \
         universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline \
         edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample \
-        labels sue baselines
+        labels sue baselines \
+        embed-all bow aggregate ridge-all
 
 help:  ## 列出所有目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -91,6 +92,19 @@ sue:  ## [Pod] companyfacts 的 EPS → 时间序列 SUE（在 market-cap 之后
 
 baselines:  ## [Pod] car01、SUE、公告前收益的事件研究，全样本 → results/edgar/baselines/
 	$(PY) -m analysis.event_study --signal car01 sue pre_20_2 --period full
+
+# ---------------------------------------------------------------- 文本意外（E4、E5，按此顺序）
+embed-all:  ## [Pod] 后台：全部模型的新闻稿嵌入，由小到大；可断点续跑，最后核对条数
+	$(BG) embed-all $(PY) -m text.embed_all
+
+bow:  ## [Pod] 词袋基线：LM 词典分数与 TF-IDF 向量（已有产物时退出）
+	$(PY) -m text.bow_baseline
+
+aggregate:  ## [Pod] 每个事件取主文档的嵌入，另做 LLaMA3 的 PCA-256（已有产物时退出）
+	$(PY) -m models.aggregate --all
+
+ridge-all:  ## [Pod] 后台：全部模型的滚动 Ridge → 文本意外（要 labels、aggregate、bow；已有产物时退出）
+	$(BG) ridge-all $(PY) -m models.ridge_suffstats
 
 # ---------------------------------------------------------------- 通用
 test:  ## [Mac/Pod] 单元测试

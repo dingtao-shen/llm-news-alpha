@@ -4,6 +4,29 @@
 
 这是分支 `edgar-pead` 的记录，从 2026-12-25 开始。v1（FNSPID 新闻复现）的全部记录在标签 `v1-fnspid` 的 `docs/worklog.md` 里：`git show v1-fnspid:docs/worklog.md`。
 
+## 2026-12-25（C4 与 C5 前五项）· 标签、SUE、事件研究、嵌入、文本意外的代码
+
+- 范围：用户要求“写嵌入、标签和文本意外的代码”。对应计划的 C4 全部和 C5 前五项。C5 第 6 项（选择期评估、预注册草稿、确认期锁）没有做，确认期入口目前一律拒绝。
+- 做了什么：
+  - 标签 `models/labels.py`、数值 SUE `data/sue.py`、事件研究 `analysis/event_study.py`（三种时期限制）、样本分段 `common/periods.py`。
+  - 嵌入 `text/embed.py`（键为 `doc_id`，`head` / `full` 两种文本）和 `text/embed_all.py`（由小到大跑九个作业，最后核对条数）。
+  - 词袋 `text/bow_baseline.py`、事件嵌入 `models/aggregate.py`、`models/pca_export.py`、滚动 Ridge `models/ridge_suffstats.py`（求解器没动）。
+  - `Makefile` 加了 `labels`、`sue`、`baselines`、`embed-all`、`bow`、`aggregate`、`ridge-all`。
+  - 与计划正文不同的地方记在 `docs/plan.md` 附录 F。
+- 发现并处理的问题：
+  - 每年换模型和 λ，分数的量级会跳，用上一季度旧模型的分数当断点会让第一季度的五分组失真。改为用当年模型给上年第四季度事件重新打分再取断点；C6 的组合回测也要用同一个文件（`<key>__prev_q4.parquet`）。
+- 试跑（开发样本 383 个附件、261 个主样本事件，产物只写草稿区；收益是合成的，没有看真实收益）：
+  - 嵌入：MiniLM、FinBERT、ChronoBERT 20191231 / 20201231 / 20211231 / 20221231、LLaMA3 条数全部对上；MiniLM、FinBERT、ChronoBERT 20191231、LLaMA3 另做了读回核对，一致；重跑会跳过已有分片。LLaMA3 约每秒 1.06 万 token，显存峰值 23.5 GB。`full` 只用 MiniLM 试了 60 篇。
+  - 聚合 → PCA → 词袋 → Ridge → 事件研究整条链走通。样本太小，试跑时放宽了三个参数：PCA 取 32 维、每月 3 个事件算 IC、每季 3 个事件分组。ChronoBERT 20231231、20241231 还没下载，用 FinBERT 的嵌入顶替。
+  - SUE：60 家公司的真实 EPS，2,781 个季度里 98.8% 算得出。
+- 验收：262 个测试通过、1 个跳过（只在 Mac 上有 `dev_data/` 时运行）；模块都能导入；`main` 和标签仍在 `dbef1f2`；v1 目录没有变动。单元测试没有在 Mac 上跑过。
+- 没有验证的：真实标签没有生成（要等 E1 的 v2 Qlib 数据）；PCA-256、`make embed-all` 的整套后台流程、ChronoBERT 最后两版没有真的跑过。
+- 下一步：C5 第 6 项。
+- 遗留问题：
+  - E4 前下载 ChronoBERT 20231231、20241231。
+  - SUE：TAP、ATO、GEN 的 EPS 历史有缺口；Yahoo 取不到拆股的退市股，EPS 无法按拆股修正。
+  - C3 条目里的遗留问题都还在。
+
 ## 2026-12-25（C3）· EDGAR 接入的代码
 
 - 做了什么：

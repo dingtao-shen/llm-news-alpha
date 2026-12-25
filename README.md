@@ -14,10 +14,10 @@ v1（用 FNSPID 新闻复现 Chen, Kelly & Xiu《Expected Returns and Large Lang
 
 ```text
 filings/    EDGAR 申报：表结构、事件日对齐、过滤、事件表
-data/       时点成分股、价格、市值
+data/       时点成分股、价格、市值、CIK 映射、数值 SUE
 text/       嵌入与词袋基线
 models/     标签、聚合、滚动 Ridge、PCA
-analysis/   组合与检验
+analysis/   事件研究、组合与检验
 qlib_ext/   Qlib 扩展（本轮不改）
 infra/      Pod 环境与后台任务脚本
 tests/      单元测试，不依赖 /workspace

@@ -200,6 +200,7 @@
 ### 5.1 目录
 
 ```text
+common/    __init__.py（路径、线程数）  periods.py（样本分段、ChronoBERT 版本对应，新）
 filings/                      # 原 news/
   edgar_client.py             # 限速、User-Agent、磁盘缓存、重试
   submissions.py              # 申报历史：批量包或逐家公司接口，两种来源同一套读法
@@ -211,11 +212,12 @@ filings/                      # 原 news/
   ingest_report.py            # 接入报告与判定门 A
 configs/   event_rules.yaml（预告与正式稿的规则，E2 定稿）
 data/      cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_prices_archive.py（改名）  其余保留
-text/      embed.py  pooling.py  batching.py  bow_baseline.py
+text/      embed.py  embed_all.py（新）  pooling.py  batching.py  bow_baseline.py
 models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  run_downstream.sh
 analysis/  event_study.py（新）  longshort.py  dm_test.py  baseline_report.py  incremental_test.py
 qlib_ext/  本轮不改
 docs/      plan.md（本文件）  worklog.md  prereg.md（E5 生成）
+tests/synthetic.py            # 测试共用的合成收益与事件（新）
 tests/fixtures/edgar/         # 提交进仓库的真实申报样本
 ```
 
@@ -226,9 +228,10 @@ tests/fixtures/edgar/         # 提交进仓库的真实申报样本
 | 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url、is_main |
 | 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、`ts_et`、`day0`、timing（盘前 / 盘中 / 盘后）、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
 | 2 | 嵌入分片 | `doc_id` | float16 定长列表，沿用 v1 的分片格式 |
-| 3 | `pred.parquet` | `(datetime = day0, instrument)` | score（文本意外） |
+| 3 | `pred_dir/<model>__<text_type>.parquet` | `(datetime = day0, instrument)` | score（文本意外：主目标、验证年选 λ）；另有 score_fixed、score_car_m1_p1、score_car_m1_p1_fixed |
 
 - `ticker` 是 `day0` 当天的成分股代码。同一公司同时有多只成分股时填代表股票（第 4 节第 7 项），所以一份申报只对应一个 ticker，`doc_id` 不会重复。
+- 每个预测文件旁边有 `<key>__prev_q4.parquet`（同样的列）：用测试年 Y 的模型给 Y−1 年第四季度事件打的分，只用来算 Y 年第一季度的分组断点（原因见附录 F）。
 - `docs.parquet` 按 `doc_id` 排序，行组大小等于嵌入分片大小。v1 的 `text/embed.py` 按行号切片，依赖这一点。
 - `paths.yaml` 仍按 `{dataset}` 分目录，`dataset: edgar8k`。
 - 改表结构要同步更新 `filings/schema.py`、`tests/test_interfaces.py`、`CLAUDE.md` 的接口一节和所有读写方。
@@ -281,6 +284,7 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 | 价格 CSV | `/workspace/data/prices` | `/workspace/data/prices_v2` |
 | Qlib 数据 | `/workspace/qlib_data/us_sp500` | `/workspace/qlib_data/us_sp500_v2` |
 | 标签 | `/workspace/data/labels/labels_sp500.parquet` | `/workspace/data/labels_v2/labels_events_sp500.parquet` |
+| 数值 SUE | 无 | `/workspace/data/labels_v2/sue.parquet` |
 | 市值 | `/workspace/data/market_cap/` | `/workspace/data/market_cap_v2/` |
 | companyfacts 缓存 | `/workspace/data/raw/sec` | `/workspace/data/raw/sec_v2` |
 | 成分股表 | `/workspace/data/raw/universe` | `/workspace/data/raw/universe_v2` |
@@ -909,6 +913,23 @@ worklog 条目（新条目写在最上面）：
 | 5.2 | `docs.parquet` 加 `is_main` 列；另有 `fiscal_periods`、`filings_headers`、`parse_quality` 三个辅助文件 | 一份申报的全部 EX-99 附件都保留，需要标出主文档；辅助文件供报告和校验用 |
 | C2、E1 | `make cik-map` 也读申报历史批量包，首次运行会下载约 1.6 GB | CIK 校验要看公司申报历史，和索引用同一份来源 |
 | `filings/filters.py` | 正文长度范围改为 500–200,000 字符，只用于报告计数，不剔除事件 | 下限是判定门 A 的要求；样本里主文档最长约 7.8 万字符 |
+
+### C4 与 C5 前五项实现时与正文不同的地方（2026-12-25）
+
+C5 分两次交付：前五项（嵌入、词袋、聚合、Ridge、PCA）和 C4 一起完成；第 6 项（选择期评估、预注册草稿、确认期锁）与 `selection`、`confirm` 目标另做。锁写好之前，`--period confirmation` 一律拒绝。
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| C4 第 3 步、第 6 节 B2 | 文本信号在每年第一季度的五分位断点：用当年模型给上年第四季度事件重新打分，再取分位数 | 每年换模型和 λ，分数的量级会跳。合成数据上，直接用旧模型的分数时，有一年第一季度没有一个事件进得了最高或最低组。当年模型在年初之前就已确定，没有前视。季度内排名（判定门 B1）不受影响 |
+| C4 第 3 步 | 控制变量 `car01`、SUE 在回归里也换成季度内分位排名 | 与信号同一尺度，不受极端值影响 |
+| C4 第 1 步 | 标签覆盖全部有价格的股票-日，并保留逐日收益 `ret` 与 `mkt` | 画累计收益路径要用；同时提供完整的交易日历 |
+| C4 第 2 步 | 第四季度 EPS：10-K 当时单列了季度值就用它，否则用全年减前三季 | 单列值就是当时公布的数字 |
+| C4 第 2 步 | 拆股只认简单分数比例，1.046 之类的分拆上市调整不当作拆股 | 分拆上市不改变股数，用它调整 EPS 会出错 |
+| C5 第 1 步 | 嵌入 `docs.parquet` 的全部附件，不只主文档 | E4 要求条数等于文档数；E2 若调整主文档的选法，不用重新嵌入 |
+| C5 第 1 步 | 输入表记下 `docs.parquet` 的大小和修改时间，不一致就拒绝续跑 | 防止新旧两份文本混在同一个嵌入目录 |
+| C5 第 2 步 | 词袋用标题加正文前 8,000 字符，不截到 512 token | 词袋没有长度限制；与嵌入比较时要说明它看到的内容更多 |
+| C5 第 4 步 | 一个月少于 20 个事件就不算该月的 IC | 正文只写“太少的月份跳过” |
+| C5 第 4 步 | 2024 年起的事件只产出预测，不计算也不打印任何评价；用 2024、2025 年选 λ 时只记选中的 λ | 保护确认期 |
 
 ## 来源
 

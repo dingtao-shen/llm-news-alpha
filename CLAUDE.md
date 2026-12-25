@@ -70,7 +70,7 @@ v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这�
 | 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url、is_main（主文档）。按 `doc_id` 排序，行组大小等于嵌入分片大小 |
 | 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、ticker、`ts_et`、`day0`、timing、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
 | 2 | 嵌入分片 `emb_dir/<model>/<text_type>/*part-*.parquet` | `doc_id` | float16 `fixed_size_list` |
-| 3 | `pred.parquet` | `(datetime = day0, instrument)` | `score`（文本意外） |
+| 3 | `pred_dir/<model>__<text_type>.parquet` | `(datetime = day0, instrument)` | `score`（文本意外）及固定 λ、稳健性目标的列。`<key>__prev_q4.parquet` 是当年模型给上年第四季度事件打的分，只用来算第一季度的分组断点 |
 
 模块之间只通过这些文件交互；改 schema 要同步更新 `filings/schema.py`、`tests/test_interfaces.py`、本节和所有读写方。
 双重股权公司只留一只代表股票（GOOGL、FOXA、NWSA、UAA、DISCA、CMCSA），所以一份申报只对应一个 ticker。
@@ -94,6 +94,6 @@ make test          # 单元测试
 bash infra/run_bg.sh <job> <cmd...>   # [Pod] 后台长任务
 
 # 从 Mac 在 Pod 上后台启动任务，以及查看日志
-ssh runpod 'cd /workspace/repo && bash infra/run_bg.sh embed-2015 python -m src.embed --year 2015'
-ssh runpod 'tail -n 50 $(ls -t /workspace/logs/embed-2015_*.log | head -n 1)'   # 日志名带时间戳，取最新一个
+ssh runpod 'cd /workspace/repo && make embed-all'
+ssh runpod 'tail -n 50 $(ls -t /workspace/logs/embed-all_*.log | head -n 1)'   # 日志名带时间戳，取最新一个
 ```

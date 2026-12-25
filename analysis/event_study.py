@@ -251,8 +251,10 @@ def plot(paths: dict, title: str, out: Path) -> None:
 
 
 def study(signal: str, period: str, table: pl.DataFrame, labels: pl.DataFrame, res: Path) -> dict:
-    res.mkdir(parents=True, exist_ok=True)
     r, paths = evaluate(table, signal), car_paths(table, labels)
+    if not paths["full"]:
+        raise ValueError(f"{signal}: no event has a quintile group and a full return path (a quarter needs {MIN_QUARTER} events to set the next quarter's breakpoints)")
+    res.mkdir(parents=True, exist_ok=True)
     name = f"{signal}__{period}"
     plot(paths, f"{signal}: mean cumulative excess return by signal quintile ({r['first']} to {r['last']}, {paths['events']:,} events)", res / f"{name}.png")
     (res / f"{name}.md").write_text(report(r, paths, period, f"{name}.png"), encoding="utf-8")
