@@ -1,15 +1,144 @@
+"""事件表：事件日边界、时段、合并、修订稿、财季与预告的区分、是否在池。"""
 import datetime as dt
 
+import numpy as np
 import polars as pl
+import pytest
 
-from filings.events import add_in_sp500
+from filings.align import event_days
+from filings.events import build_events, content_role, fiscal_period, load_rules, main_sample, merge, timing
+from filings.schema import DOCS, EVENTS
+
+D, T = dt.date, dt.datetime
+RULES = load_rules()
+HOLIDAYS = np.array(["2020-01-01", "2020-01-20", "2020-02-17", "2020-04-10", "2020-05-25", "2020-07-03"], dtype="datetime64[D]")
+CAL = np.arange("2019-12-02", "2020-12-01", dtype="datetime64[D]")
+CAL = CAL[np.is_busday(CAL, holidays=HOLIDAYS)]
+BODY = "The company today reported results for its first quarter ended March 31, 2020. " * 10
 
 
-def test_in_sp500_uses_day0_and_all_intervals():
-    d = dt.date
-    ev = pl.DataFrame({"event_id": ["B:1", "A:1", "A:2", "A:3", "C:1"], "ticker": ["B", "A", "A", "A", "C"],
-                       "day0": [d(2020, 1, 6), d(2019, 12, 31), d(2020, 6, 1), d(2021, 3, 1), d(2020, 1, 6)]})
-    mem = pl.DataFrame({"ticker": ["A", "A", "B"], "start": [d(2015, 1, 1), d(2021, 1, 1), d(2020, 1, 6)], "end": [d(2019, 12, 31), d(2026, 12, 31), d(2020, 1, 6)]})
-    out = add_in_sp500(ev, mem)
-    assert out["event_id"].to_list() == ev["event_id"].to_list()                 # 行序不变
-    assert out["in_sp500"].to_list() == [True, True, False, True, False]         # 区间含两端；两段之间不算；不在表里不算
+def docs(*rows):
+    """rows: (受理号, cik, ticker, form, UTC 受理时间, 标题[, 正文])"""
+    out = []
+    for a, cik, ticker, form, ts, title, *body in rows:
+        text = body[0] if body else BODY
+        out.append({"doc_id": f"{a}:EX-99.1", "ticker": ticker, "cik": cik, "accession": a, "form": form, "items": "2.02", "exhibit_type": "EX-99.1", "ts_utc": ts, "title": title,
+                    "body": text, "body_chars": len(text), "table_chars": 0, "url": "u", "is_main": True})
+    return pl.DataFrame(out, schema=DOCS)
+
+
+PERIODS = pl.DataFrame({"cik": [1, 1, 1], "period_end": [D(2019, 12, 31), D(2020, 3, 31), D(2020, 6, 30)]})
+MEMBERS = pl.DataFrame({"ticker": ["A", "B"], "start": [D(2015, 1, 1)] * 2, "end": [D(2020, 7, 31), D(2026, 12, 31)]})
+Q1 = "Example Reports First Quarter Results"
+
+
+def build(*rows, late=frozenset()):
+    return build_events(docs(*rows), PERIODS, MEMBERS, CAL, RULES, late)
+
+
+@pytest.mark.parametrize("utc, day0, when", [
+    (T(2020, 4, 28, 19, 59, 59), D(2020, 4, 28), "intraday"),         # 美东 15:59:59（夏令时）
+    (T(2020, 4, 28, 20, 0, 0), D(2020, 4, 29), "after_hours"),        # 16:00 整归下一交易日
+    (T(2020, 1, 28, 20, 59, 59), D(2020, 1, 28), "intraday"),         # 冬令时的 15:59:59
+    (T(2020, 1, 28, 21, 0, 0), D(2020, 1, 29), "after_hours"),
+    (T(2020, 4, 28, 13, 29, 59), D(2020, 4, 28), "pre_market"),       # 9:29:59
+    (T(2020, 4, 28, 13, 30, 0), D(2020, 4, 28), "intraday"),
+    (T(2020, 4, 25, 14, 0, 0), D(2020, 4, 27), "after_hours"),        # 周六上午
+    (T(2020, 4, 10, 12, 0, 0), D(2020, 4, 13), "after_hours"),        # 耶稣受难日休市
+    (T(2020, 4, 9, 20, 30, 0), D(2020, 4, 13), "after_hours"),        # 休市前一天盘后
+    (T(2020, 3, 6, 20, 30, 0), D(2020, 3, 6), "intraday"),            # 换夏令时前的周五：15:30
+    (T(2020, 3, 9, 20, 30, 0), D(2020, 3, 10), "after_hours"),        # 换夏令时后的周一：同样的 UTC 已是 16:30
+])
+def test_event_day_and_timing(utc, day0, when):
+    e, _ = build(("x", 1, "A", "8-K", utc, Q1))
+    assert (e["day0"][0], e["timing"][0]) == (day0, when)
+
+
+def test_outside_calendar_is_dropped_and_counted():
+    e, st = build(("a", 1, "A", "8-K", T(2020, 11, 30, 22, 0), Q1), ("b", 1, "A", "8-K", T(2020, 4, 28, 12, 0), Q1), ("c", 1, "A", "8-K", T(2019, 11, 1, 12, 0), Q1))
+    assert e["accession"].to_list() == ["b"] and st["outside_calendar"] == 2
+    assert timing(T(2020, 4, 28, 8, 0), D(2020, 4, 28)) == "pre_market" and np.isnat(event_days(np.array(["2030-01-01"], dtype="datetime64[s]"), CAL))[0]
+
+
+def test_merge_window_does_not_chain():
+    assert merge([10, 13, 16, 17, 20], 3) == [True, False, True, False, True]
+    assert merge([], 3) == [] and merge([5, 5], 0) == [True, False]
+
+
+def test_filings_within_three_trading_days_become_the_earliest():
+    e, st = build(("a", 1, "A", "8-K", T(2020, 4, 24, 12, 0), Q1), ("b", 1, "A", "8-K", T(2020, 4, 29, 12, 0), Q1),      # 周五到下周三：3 个交易日
+                  ("c", 1, "A", "8-K", T(2020, 4, 30, 12, 0), Q1), ("d", 2, "B", "8-K", T(2020, 4, 24, 12, 0), Q1))
+    assert e.sort("accession")["accession"].to_list() == ["a", "c", "d"] and e.filter(pl.col("accession") == "a")["merged"][0] == 1
+    assert st["merged_filings"] == 1 and e.filter(pl.col("accession") == "c")["role"][0] == "repeat"      # c 仍在同一财季，正式稿已有
+
+
+def test_amendments_are_flagged_and_never_in_the_main_sample():
+    e, st = build(("a", 1, "A", "8-K", T(2020, 4, 28, 12, 0), Q1), ("b", 1, "A", "8-K/A", T(2020, 4, 28, 15, 0), Q1), ("c", 1, "A", "8-K/A", T(2020, 5, 15, 12, 0), Q1),
+                  ("d", 2, "B", "8-K/A", T(2020, 4, 27, 12, 0), Q1), ("e", 2, "B", "8-K", T(2020, 4, 28, 12, 0), Q1))
+    assert e.select("accession", "is_amendment").sort("accession").rows() == [("a", False), ("c", True), ("d", True), ("e", False)]   # b 与原稿同一事件日，不单列
+    assert main_sample(e)["accession"].sort().to_list() == ["a", "e"]                                                                  # 先到的 8-K/A 不会吞掉原稿
+    assert st["amendments"] == 2
+
+
+def test_preannouncement_then_official_release():
+    e, _ = build(("a", 1, "A", "8-K", T(2020, 4, 8, 12, 0), "Example Announces Preliminary First Quarter Results"), ("b", 1, "A", "8-K", T(2020, 4, 28, 12, 0), Q1),
+                 ("c", 1, "A", "8-K", T(2020, 5, 20, 12, 0), "Example Reports Recast First Quarter Results"), ("d", 1, "A", "8-K", T(2020, 7, 28, 12, 0), "Example Reports Second Quarter Results"))
+    assert e["role"].to_list() == ["prelim", "official", "repeat", "official"] and e["is_prelim"].to_list() == [True, False, True, False]
+    assert e["fiscal_period_end"].to_list() == [D(2020, 3, 31)] * 3 + [D(2020, 6, 30)]
+
+
+@pytest.mark.parametrize("title, role", [
+    ("ROSS STORES REPORTS FIRST QUARTER EARNINGS, PROVIDES SECOND QUARTER 2018 GUIDANCE", "official"),
+    ("Microsoft Cloud Powers Third Quarter Results", "official"),
+    ("CON EDISON REPORTS 2015 EARNINGS", "official"),
+    ("SOUTHWEST AIRLINES REPORTS MARCH TRAFFIC", "prelim"),
+    ("CHICAGO, April 9, 2018 – United Airlines (UAL) today reported March 2018 operational results.", "prelim"),
+    ("United Airlines to Hold Live Webcast of Second-Quarter 2018 Financial Results", "prelim"),
+    ("Example Raises Full-Year 2020 Guidance", "prelim"),
+    ("MACY'S, INC. EXPECTS FULL-YEAR 2014 EARNINGS PER SHARE TO EXCEED PREVIOUS GUIDANCE", "prelim"),
+    ("COSTCO WHOLESALE CORPORATION REPORTS FEBRUARY SALES RESULTS", "prelim"),
+    ("COSTCO WHOLESALE CORPORATION REPORTS SECOND QUARTER AND YEAR-TO-DATE OPERATING RESULTS FOR FISCAL 2019 AND FEBRUARY SALES RESULTS", "official"),
+    ("PROGRESSIVE REPORTS FEBRUARY RESULTS", "prelim"),
+    ("PROGRESSIVE REPORTS MARCH RESULTS", "official"),                # 按月公布的公司，季末月即季报
+])
+def test_roles_from_real_titles(title, role):
+    assert content_role(title, "", D(2018, 3, 31), RULES) == role
+
+
+def test_the_lead_sentence_overrides_a_vague_title():
+    lead = "CHICAGO, Oct. 15, 2019 – United Airlines (UAL) today announced its third-quarter 2019 financial results, including pre-tax earnings of $1.3 billion. The company raised its outlook."
+    for title in ("United Airlines Raises Full Year 2019", "United Airlines Expects To Deliver Peer-Leading Pre-Tax Margin Growth During First-Quarter 2019", ""):
+        assert content_role(title, lead, None, RULES) == "official"
+    assert content_role("", lead.replace("today announced its", "today announced preliminary"), None, RULES) == "other"
+    notice = "CHICAGO, July 6, 2018 – United Airlines today announced that it will hold a conference call to discuss second-quarter 2018 financial results."
+    assert content_role("Investor Relations", notice, None, RULES) == "other"
+    assert content_role("Example Announces Preliminary First Quarter Results", lead, None, RULES) == "prelim"
+
+
+def test_role_from_the_body_when_there_is_no_title():
+    berkshire = "Berkshire’s operating results for the second quarter and first six months of 2021 and 2020 are summarized in the following paragraphs."
+    assert content_role("", berkshire, None, RULES) == "official"
+    assert content_role("", "Berkshire’s operating results for the first quarters of 2020 and 2019 are summarized in the following paragraphs.", None, RULES) == "official"
+    assert content_role("", "Ford announced its outlook for the first quarter and will provide guidance next week.", None, RULES) == "other"
+    assert content_role("Condensed Consolidated Statement of Income", "As recast for the adoption of new accounting standards.", None, RULES) == "other"
+
+
+def test_fiscal_period():
+    ends = [D(2020, 3, 31), D(2020, 6, 30)]
+    assert fiscal_period(D(2020, 4, 20), ends, 125) == D(2020, 3, 31) and fiscal_period(D(2020, 6, 30), ends, 125) == D(2020, 3, 31)
+    assert fiscal_period(D(2020, 3, 1), ends, 125) is None and fiscal_period(D(2021, 1, 20), ends, 125) is None        # 期末日还没有申报：留空，不猜
+
+
+def test_role_does_not_depend_on_later_filings():
+    """加入后来的申报，不改变已有事件的角色。"""
+    rows = [("a", 1, "A", "8-K", T(2020, 4, 8, 12, 0), "Example Provides Business Update"), ("b", 1, "A", "8-K", T(2020, 4, 28, 12, 0), Q1), ("c", 1, "A", "8-K", T(2020, 5, 20, 12, 0), Q1)]
+    full = dict(build(*rows)[0].select("accession", "role").iter_rows())
+    for k in (1, 2):
+        part = dict(build(*rows[:k])[0].select("accession", "role").iter_rows())
+        assert part == {a: full[a] for a in part}
+
+
+def test_membership_late_flag_and_schema():
+    e, _ = build(("a", 1, "A", "8-K", T(2020, 7, 31, 12, 0), Q1), ("b", 1, "A", "8-K", T(2020, 8, 20, 12, 0), Q1), ("d", 2, "B", "8-K", T(2020, 8, 20, 12, 0), Q1), late={"B"})
+    assert e.select("accession", "in_sp500", "late_filing").sort("accession").rows() == [("a", True, False), ("b", False, False), ("d", True, True)]
+    assert list(e.columns)[: len(EVENTS)] == list(EVENTS) and e["event_id"][0] == "A:2020-07-31" and e.filter(pl.col("ticker") == "B")["fiscal_period_end"][0] is None

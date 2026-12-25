@@ -122,8 +122,7 @@ def test_empty_and_unusable_input():
     for raw in (b"", b"   ", b"<html><body></body></html>", b"<!-- nothing -->", doc()):
         r = parse(raw)
         assert (r.title, r.body) == ("", "")
-    glyphs = "HOLYHUV 7KLUG 4XDUWHU 1HW ,QFRPH LQ 1RUWK $PHULFD "                      # 文字层是字形编码（真实例子：Ford 2018 年三季度）
-    r = parse(doc(p(glyphs * 40)))
+    r = parse(doc(p("HOLYHUV 7KLUG 4XDUWHU 1HW ,QFRPH LQ 1RUWK $PHULFD " * 40)))          # 字形编码又没有编码过的空格，无法还原
     assert r.garbled and r.body == "" and not is_garbled(LEAD * 20)
 
 
@@ -133,6 +132,19 @@ def test_characters_and_footnote_marks():
     assert r.title == "Example Reports Results for the 2nd Quarter" and r.body.endswith("Core sales grew. EPS of $1.")
     assert "hidden" not in parse(doc(b("Example Reports Results"), p(LEAD), '<div style="display:none">hidden</div>')).body
     assert unwrap("<TEXT>caf\xe9</TEXT>".encode("cp1252")) == "café"
+
+
+def test_glyph_codes_are_decoded():
+    encode = lambda s: "".join(chr(ord(c) - 29) for c in s)
+    text = "Ford Delivers Third Quarter Results; Revenue of $37.9 billion in 2019"
+    assert clean(encode(text)) == text and clean("plain text with 9 words") == "plain text with 9 words"
+    assert clean(encode("Ford’s".replace("’", "")) + "\x03¶V\x03") == "Fords ’s"
+
+
+def test_title_before_the_first_bullet_of_a_page_long_line():
+    page = "NEWS www.twitter.com/ford www.medium.com/@ford Ford’s Q4, Full-Year Results in Europe Sharply Improve • Full-year revenue was $156 billion " + LEAD
+    r = parse(doc(p(page)))
+    assert r.title == "Ford’s Q4, Full-Year Results in Europe Sharply Improve" and r.body.startswith("• Full-year revenue")
 
 
 def test_title_inside_a_page_long_line():

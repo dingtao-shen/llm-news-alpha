@@ -1,0 +1,28 @@
+# 事件表规则（filings/events.py）。只看申报的受理时间、标题和正文，不看任何收益。
+# E2 在全量数据上抽查后定稿并提交，之后不再改（docs/plan.md 第 7 节 E2）。
+merge_days: 3              # 同一公司两份 2.02 的事件日相差不超过这么多个交易日时合并，取最早的一份
+max_period_lag_days: 125   # 事件日离最近一个财季期末超过这么多天就不对财季（Costco 的四季度有 16–17 周）
+body_head_chars: 1500      # 只看正文开头这么多字符
+
+# 一份申报的角色按下面的顺序判断，先匹配的算（都不分大小写）。
+# 1. 标题明说是预告、月度运营数据或会议通知 → prelim
+prelim_title:
+  - '\bpreliminary\b'
+  - '\bpre-?announce'
+  - '\btraffic\b'
+  - '\bmonthly\b'
+  - '\binvestor update\b'
+  - '\b(webcast|conference call)\b|\bto (hold|host|release|report|announce|present)\b'
+# 2. 导语写明"today announced its third-quarter … results" → official
+official_lead: '\btoday\s+(announced|reported|released|posted)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect).){0,120}?\b((first|second|third|fourth)[- ](fiscal )?quarter|full[- ]year|fiscal)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect).){0,60}?\b(results|earnings|net (income|loss))\b'
+# 3. 标题只谈预期、指引或某个月的数据 → prelim
+prelim_title_weak:
+  - '\b(expects?|expected|anticipates?|estimated|estimates)\b'
+  - '^(?!.*\b(reports?|reported|announces?|announced|delivers?|posts?)\b.{0,80}\b(results|earnings|profit|loss|income|sales|revenues?|quarter)\b).*\b(guidance|outlook|forecast)\b'
+  - '^(?!.*\bquarter).*\b(january|february|march|april|may|june|july|august|september|october|november|december)\b.{0,12}\b(sales|revenues?|results|performance|metrics|operating|operational)\b'
+# 4. 标题像"X Reports … Results"且匹配这一条，或写明了哪个季度的业绩（微软："Cloud Powers Third Quarter Results"）→ official
+official_title: '\b(results|earnings|profit|loss|income|sales|revenues?|eps|quarter|q[1-4]|[1-4]q)\b'
+official_period_title: '\b(quarter(ly)?|q[1-4]|[1-4]q|full[- ]year|fiscal|year[- ]end)\b.*\b(results|earnings|profit)\b'
+# 5. 标题判断不了：正文开头提到某季业绩，且没有指引、预告类的词 → official；其余 → other
+official_body: '\b(reported|announced|summarized|summary financial data|results for)\b.{0,200}\b((first|second|third|fourth)[- ](fiscal )?quarters?|(quarters?|years?|three months|months) ended)\b'
+not_official_body: '\b(preliminary|outlook|guidance|expects?|anticipates?|webcast|will (hold|host|release|report|announce))\b'

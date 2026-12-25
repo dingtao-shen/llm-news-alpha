@@ -28,6 +28,7 @@ qlib_news_csv: /workspace/data/{dataset}/qlib_csv            # dump 前的每只
 
 filings:
   index: /workspace/data/{dataset}/filings_index.parquet     # 申报索引：accession、form、items、受理时间
+  periods: /workspace/data/{dataset}/fiscal_periods.parquet  # 各公司 10-Q / 10-K 的期末日
   docs: /workspace/data/{dataset}/docs.parquet               # 接口文件 0：按 doc_id 排序，行组 = 嵌入分片
   events: /workspace/data/{dataset}/events.parquet           # 接口文件 1
   headers: /workspace/data/{dataset}/filings_headers.parquet # 每份申报：索引页的美东受理时间、EX-99 附件清单、缺失原因

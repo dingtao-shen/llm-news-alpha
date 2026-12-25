@@ -61,7 +61,13 @@ def unwrap(raw: bytes) -> str:
     return s
 
 
+# 有的整页图片型附件，隐藏文字存的是字形编号而不是字符：编号 = 字符码 − 29，空格是 \x03（实例：Ford 2018–2019 年的新闻稿）
+_GLYPH = {i: i + 29 for i in range(3, 98)} | {9: 32, 10: 32, 13: 32, 32: 32} | {ord(a): b for a, b in zip("¶³´²±x", "’“”–-•")}
+
+
 def clean(s: str) -> str:
+    if s.count("\x03") >= 2:                                   # 必须在合并空白之前还原：数字 9 的编号 \x1c 会被当成空白
+        s = s.translate(_GLYPH)
     return _WS.sub(" ", s.translate(_C1)).strip()
 
 
@@ -219,6 +225,11 @@ def is_headline(title: str) -> bool:
     return _ANNOUNCES.search(title) is not None and _TOPIC.search(title) is not None and _RUNNING_HEAD.search(title) is None
 
 
+def is_label(x: Line) -> bool:
+    """附件编号、日期、联系人之类的短行。整页一行的长文字里也会有网址和 @，不算。"""
+    return len(x.text) < PARAGRAPH and _LABEL.fullmatch(x.text) is not None
+
+
 def is_paragraph(x: Line) -> bool:
     return len(x.text) >= PARAGRAPH or (len(x.text) >= 100 and _DATELINE.match(x.text) is not None and not x.bold)
 
@@ -227,20 +238,26 @@ def find_title(lines: list[Line]) -> tuple[str, int]:
     """(标题, 正文起始行)。找不到标题时返回 ("", 第一行非标签内容的行号)。"""
     end = next((i for i, x in enumerate(lines) if is_paragraph(x)), len(lines))
     end = min(end, 60)
-    cand = [i for i in range(end) if not _LABEL.fullmatch(lines[i].text) and len(lines[i].text.split()) >= 2 and not _BULLET.match(lines[i].text)
+    cand = [i for i in range(end) if not is_label(lines[i]) and len(lines[i].text.split()) >= 2 and not _BULLET.match(lines[i].text)
             and not re.search(r"[\d)]\s+(N/M|\$?\s*\(?[\d.,]+\)?%?)$|[-–—]\s+[\d,.()]+$", lines[i].text)]          # 以两个数字结尾的是报表行
-    both = [i for i in cand if _VERB.search(lines[i].text) and _TOPIC.search(lines[i].text)]
-    either = [i for i in cand if (_VERB.search(lines[i].text) or _TOPIC.search(lines[i].text)) and len(lines[i].text.split()) >= 4]
-    ranked = [i for i in both if not _RUNNING_HEAD.search(lines[i].text)] or [i for i in either if not _RUNNING_HEAD.search(lines[i].text)] or both or either
+
+    def joined(i: int) -> tuple[int, int]:                     # 被换行拆开的标题：与前后行接起来的范围
+        a = b = i
+        while a > 0 and a - 1 in cand and (_PREDICATE.match(lines[a].text) or _OPEN_END.search(lines[a - 1].text)) and i - a < 3:
+            a -= 1
+        while b + 1 < end and b + 1 in cand and b - i < 4 and (_OPEN_END.search(lines[b].text) or _CONTINUES.match(lines[b + 1].text)) and lines[b].bold == lines[b + 1].bold:
+            b += 1
+        return a, b
+
+    span = {i: joined(i) for i in cand}
+    full = {i: clean(" ".join(x.text for x in lines[a:b + 1])) for i, (a, b) in span.items()}
+    both = [i for i in cand if _VERB.search(full[i]) and _TOPIC.search(full[i])]
+    either = [i for i in cand if (_VERB.search(full[i]) or _TOPIC.search(full[i])) and len(full[i].split()) >= 4]
+    ranked = [i for i in both if not _RUNNING_HEAD.search(full[i])] or [i for i in either if not _RUNNING_HEAD.search(full[i])] or both or either
     pick = ranked[0] if ranked else next((i for i in cand if lines[i].bold and len(lines[i].text.split()) >= 4), None)
     if pick is None:
-        return "", next((i for i, x in enumerate(lines) if not _LABEL.fullmatch(x.text)), len(lines))
-    a = b = pick
-    while a > 0 and a - 1 in cand and (_PREDICATE.match(lines[a].text) or _OPEN_END.search(lines[a - 1].text)) and pick - a < 3:
-        a -= 1
-    while b + 1 < end and b + 1 in cand and b - pick < 4 and (_OPEN_END.search(lines[b].text) or _CONTINUES.match(lines[b + 1].text)) and lines[b].bold == lines[b + 1].bold:
-        b += 1
-    return clean(" ".join(x.text for x in lines[a:b + 1])), b + 1
+        return "", next((i for i, x in enumerate(lines) if not is_label(x)), len(lines))
+    return full[pick], span[pick][1] + 1
 
 
 # ---------------------------------------------------------------- 样板文字
@@ -307,7 +324,10 @@ _INLINE_TITLE = re.compile(r"(?:^|(?<=\d{4}\s))([A-Z][^•·▪;.]{0,60}?\b(?:Re
 
 def inline_title(x: Line) -> tuple[str, str]:
     """整页图片加隐藏文字的附件，一页只有一行，标题在行内。返回 (标题, 该行剩下的文字)；认不出时标题为空。"""
-    text = re.sub(r"^((news|press)(\s+release)?|for\s+immediate\s+release|exhibit\s+99[\d.]*)\s+", "", x.text, flags=re.I)
+    text = re.sub(r"^((news|press)(\s+release)?\s+|for\s+immediate\s+release\s+|exhibit\s+99[\d.]*\s+|(\d{1,2}\s+)?(https?://|www\.)\S+\s+)+", "", x.text, flags=re.I)
+    head, bullet, tail = text[:250].partition("•")
+    if bullet and 20 <= len(head) <= 220 and _TOPIC.search(head):              # 标题之后就是要点
+        return head.strip(), "•" + text[len(head) + 1:]
     m = _INLINE_TITLE.search(text[:400])
     if m is None or not _TOPIC.search(m[1]):
         return "", x.text
@@ -333,6 +353,6 @@ def parse(raw: bytes) -> Parsed:
         title, left = inline_title(rest[0])
         rest = ([Line(left)] if left else []) + rest[1:]
     first = next((i for i, x in enumerate(rest) if is_paragraph(x)), len(rest))
-    rest = [x for i, x in enumerate(rest) if i > first or not _LABEL.fullmatch(x.text)]
+    rest = [x for i, x in enumerate(rest) if i > first or not is_label(x)]
     kept, cut, capped = drop_boilerplate(rest)
     return Parsed(title, "\n".join(x.text for x in kept), r.table_chars, cut, r.tables, r.dropped, capped)

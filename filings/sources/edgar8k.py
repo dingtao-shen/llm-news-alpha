@@ -6,7 +6,9 @@
             raw.edgar/filings/year=YYYY/part-NNNNN.parquet。已在分片里的申报跳过，新申报只追加新分片。
   parse     分片 → docs.parquet：选主文档、解析正文、确定 ticker。
 
-- 附件类型只有 -index-headers.html 里有，目录的 index.json 没有，所以不取后者。
+- 附件类型只有 -index-headers.html 里有，目录的 index.json 没有，所以不取后者。个别申报的这个页面 SEC 一直返回 502，
+  这时从全文 <受理号>.txt 取同样的内容。
+- 单份申报失败不影响其余：失败的不写进分片，下次运行自动补；一批里失败过多视为 SEC 故障，停下。
 - 主文档：EX-99.1 优先，其次 EX-99、EX-99.01，再按编号从小到大、按序号先后。选中的那份没有新闻标题（"X Reports … Results"）、
   而同一申报的另一个附件有时，改选后者：有的公司固定把财务附录放在 EX-99.1、新闻稿放在 EX-99.2（Prologis），强生用过 EX-99.15。
   只看申报自身的内容。其余 EX-99 类附件也进 docs.parquet，is_main = False。
@@ -31,9 +33,9 @@ import numpy as np
 import polars as pl
 
 from common import load_paths, ncpu
-from data.cik_map import load_share_classes, representative
+from data.cik_map import PERIODIC_FORMS, load_share_classes, representative
 from filings.align import event_days, load_calendar_from_prices, to_et
-from filings.edgar_client import WWW, EdgarClient, SecClient
+from filings.edgar_client import WWW, EdgarClient, SecClient, SecError
 from filings.parse_exhibit import is_headline, parse
 from filings.schema import DOCS, check_schema
 from filings.submissions import Read, company_history, open_reader
@@ -42,9 +44,11 @@ FORMS, ITEM = ("8-K", "8-K/A"), "2.02"
 SINCE = dt.date(2015, 1, 1)
 EDGE_DAYS = 7                       # 受理日离成分股区间不超过这么多天的先收下，是否在池由事件表按 day0 判断
 FILINGS_PER_SHARD, WORKERS = 400, 8
+MAX_FAILED = 0.2                    # 一个分片里失败的申报超过这个比例就停下
 DOCS_ROW_GROUP = 4096               # 等于 text/embed.py 的嵌入分片大小
 
 INDEX = {"accession": pl.Utf8, "cik": pl.Int64, "form": pl.Utf8, "items": pl.Utf8, "ts_utc": pl.Datetime("us"), "filing_date": pl.Date, "report_date": pl.Date}
+PERIODS = {"cik": pl.Int64, "period_end": pl.Date, "form": pl.Utf8, "filed": pl.Date}
 RAW = {"accession": pl.Utf8, "cik": pl.Int64, "kind": pl.Utf8, "exhibit_type": pl.Utf8, "sequence": pl.Int32, "filename": pl.Utf8, "description": pl.Utf8,
        "url": pl.Utf8, "content": pl.Binary}
 
@@ -52,6 +56,13 @@ RAW = {"accession": pl.Utf8, "cik": pl.Int64, "kind": pl.Utf8, "exhibit_type": p
 # ---------------------------------------------------------------- 索引
 def earnings_8k(history: pl.DataFrame) -> pl.DataFrame:
     return history.select(list(INDEX)).filter(pl.col("form").is_in(FORMS) & pl.col("items").str.split(",").list.eval(pl.element().str.strip_chars()).list.contains(ITEM))
+
+
+def fiscal_periods(history: pl.DataFrame) -> pl.DataFrame:
+    """10-Q / 10-K 的期末日（reportDate）与首次申报日，事件表用它把新闻稿对到财季。"""
+    return (history.filter(pl.col("form").is_in(PERIODIC_FORMS) & pl.col("report_date").is_not_null()).sort("filing_date")
+                   .unique(["cik", "report_date"], keep="first", maintain_order=True)
+                   .select("cik", pl.col("report_date").alias("period_end"), "form", pl.col("filing_date").alias("filed")))
 
 
 def near_membership(index: pl.DataFrame, cik_map: pl.DataFrame, since: dt.date = SINCE, edge_days: int = EDGE_DAYS) -> pl.DataFrame:
@@ -63,14 +74,15 @@ def near_membership(index: pl.DataFrame, cik_map: pl.DataFrame, since: dt.date =
     return index.join(keep, on=["accession", "cik"], how="semi")
 
 
-def build_index(read: Read, cik_map: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+def build_index(read: Read, cik_map: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    """返回 (申报索引, 财季期末日, 计数)。"""
     ciks = sorted(cik_map["cik"].drop_nulls().unique().to_list())
-    frames, absent = [], []
+    frames, periods, absent = [], [], []
     for cik in ciks:
         head, hist = company_history(read, cik)
         if head is None:
             absent.append(cik)
-        frames.append(earnings_8k(hist))
+        frames.append(earnings_8k(hist)); periods.append(fiscal_periods(hist))
     allf = pl.concat(frames) if frames else pl.DataFrame(schema=INDEX)
     bad_time = allf.filter(pl.col("ts_utc").is_null())
     near = near_membership(allf.filter(pl.col("ts_utc").is_not_null()), cik_map)
@@ -78,7 +90,7 @@ def build_index(read: Read, cik_map: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
     stats = {"ciks": len(ciks), "ciks_without_submissions": absent, "item_202_filings": len(allf), "without_acceptance_time": bad_time["accession"].to_list(),
              "near_membership": len(near), "joint_filings_dropped": len(near) - len(out), "filings": len(out)}
     check_schema(out, INDEX, "filings_index")
-    return out, stats
+    return out, pl.concat(periods or [pl.DataFrame(schema=PERIODS)]).sort("cik", "period_end"), stats
 
 
 # ---------------------------------------------------------------- 附件清单
@@ -132,10 +144,23 @@ def doc_ids(accession: str, exhibits: list[dict]) -> list[str]:
 
 
 # ---------------------------------------------------------------- 下载
-def fetch_filing(client: SecClient, accession: str, cik: int) -> list[dict]:
-    """一份申报的清单与 EX-99 附件，按 RAW 的列。清单 404 时只写一行空内容的 header，之后不再重试。"""
+def fetch_header(client: SecClient, accession: str, cik: int) -> tuple[str, bytes | None]:
+    """附件清单：先取 -index-headers.html，取不到时取全文并去掉各文档的正文。"""
     url = header_url(cik, accession)
-    head = client.get(url)
+    try:
+        head = client.get(url)
+    except SecError:
+        head = None
+    if head is None:
+        url = folder_url(cik, accession) + f"{accession}.txt"
+        full = client.get(url)
+        head = re.sub(rb"<TEXT>.*?</TEXT>", b"", full, flags=re.S) if full is not None else None
+    return url, head
+
+
+def fetch_filing(client: SecClient, accession: str, cik: int) -> list[dict]:
+    """一份申报的清单与 EX-99 附件，按 RAW 的列。清单和全文都是 404 时只写一行空内容的 header，之后不再重试。"""
+    url, head = fetch_header(client, accession, cik)
     base = {"accession": accession, "cik": cik}
     rows = [base | {"kind": "header", "exhibit_type": None, "sequence": None, "filename": None, "description": None, "url": url, "content": head}]
     for d in html_exhibits(parse_header(head)[1]) if head is not None else []:
@@ -149,25 +174,39 @@ def shards(raw_dir: Path) -> list[Path]:
     return sorted(raw_dir.glob("year=*/part-*.parquet"))
 
 
-def download(client: SecClient, index: pl.DataFrame, raw_dir: Path, per_shard: int = FILINGS_PER_SHARD, workers: int = WORKERS) -> int:
-    """下载 index 里还没有的申报，按受理年份写分片。返回新下载的申报数。"""
+def download(client: SecClient, index: pl.DataFrame, raw_dir: Path, per_shard: int = FILINGS_PER_SHARD, workers: int = WORKERS) -> tuple[int, list[str]]:
+    """下载 index 里还没有的申报，按受理年份写分片。返回 (新下载的申报数, 失败的受理号)；失败的下次运行会重试。"""
+    def attempt(t: tuple[str, int]) -> tuple[str, list[dict] | None]:
+        try:
+            return t[0], fetch_filing(client, *t)
+        except SecError as e:
+            print(f"failed {t[0]}: {e}", flush=True)
+            return t[0], None
+
     done = {a for f in shards(raw_dir) for a in pl.read_parquet(f, columns=["accession"])["accession"].unique()}
     todo = index.filter(~pl.col("accession").is_in(sorted(done))).with_columns(pl.col("ts_utc").dt.year().alias("year")).sort("year", "accession")
     print(f"{len(index)} filings in the index, {len(index) - len(todo)} already stored, {len(todo)} to download", flush=True)
-    n = 0
+    n, failed = 0, []
     with ThreadPoolExecutor(workers) as ex:
         for (year,), g in todo.group_by("year", maintain_order=True):
             out = raw_dir / f"year={year}"; out.mkdir(parents=True, exist_ok=True)
             for lo in range(0, len(g), per_shard):
                 chunk = g[lo:lo + per_shard]
-                rows = [r for rs in ex.map(lambda t: fetch_filing(client, *t), chunk.select("accession", "cik").iter_rows()) for r in rs]
+                got = list(ex.map(attempt, chunk.select("accession", "cik").iter_rows()))
+                bad = [a for a, rs in got if rs is None]
+                rows = [r for _, rs in got if rs is not None for r in rs]
+                failed += bad
+                if not rows:
+                    raise SecError(f"year={year}: all {len(chunk)} filings of a shard failed")
                 k = max((int(p.stem.split("-")[1]) for p in out.glob("part-*.parquet")), default=-1) + 1
                 tmp = out / f"tmp-{k:05d}"
                 pl.DataFrame(rows, schema=RAW).write_parquet(tmp, compression="zstd")
                 tmp.rename(out / f"part-{k:05d}.parquet")
-                n += len(chunk)
-                print(f"year={year} part-{k:05d}: {len(chunk)} filings, {len(rows)} files ({n}/{len(todo)})", flush=True)
-    return n
+                n += len(chunk) - len(bad)
+                print(f"year={year} part-{k:05d}: {len(chunk) - len(bad)} filings, {len(rows)} files, {len(bad)} failed ({n}/{len(todo)})", flush=True)
+                if len(bad) > MAX_FAILED * len(chunk) and len(bad) >= 10:
+                    raise SecError(f"year={year}: {len(bad)} of {len(chunk)} filings failed; run again later, stored filings are skipped")
+    return n, failed
 
 
 # ---------------------------------------------------------------- 解析
@@ -279,15 +318,17 @@ def main() -> None:
     edgar, idx = Path(paths["raw"]["edgar"]), Path(paths["filings"]["index"])
     if args.step == "index":
         guard(idx, args.overwrite)
-        index, stats = build_index(open_reader(EdgarClient(), edgar, args.api, args.refresh), pl.read_parquet(paths["cik_map"]))
+        index, periods, stats = build_index(open_reader(EdgarClient(), edgar, args.api, args.refresh), pl.read_parquet(paths["cik_map"]))
         idx.parent.mkdir(parents=True, exist_ok=True)
-        index.write_parquet(idx)
+        index.write_parquet(idx); periods.write_parquet(paths["filings"]["periods"])
         idx.with_name("filings_index_stats.json").write_text(json.dumps(stats, indent=2))
         print(json.dumps(stats, indent=2))
     elif args.step == "download":
         client = EdgarClient()
-        n = download(client, pl.read_parquet(idx), edgar / "filings")
-        print(f"downloaded {n} filings, {client.n_requests} requests")
+        n, failed = download(client, pl.read_parquet(idx), edgar / "filings")
+        print(f"downloaded {n} filings, {client.n_requests} requests, {len(failed)} failed")
+        if failed:
+            raise SystemExit("run edgar-download again to retry: " + " ".join(failed))
     else:
         guard(Path(paths["filings"]["docs"]), args.overwrite)
         cal = load_calendar_from_prices(Path(paths["raw"]["prices_csv"]) / "SPY.csv")

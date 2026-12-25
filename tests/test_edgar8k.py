@@ -6,6 +6,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from filings.edgar_client import SecError
 from filings.schema import DOCS
 from filings.sources.edgar8k import (INDEX, assign_tickers, build_docs, build_index, choose_main, doc_ids, download, earnings_8k, exhibit_rank, header_url,
                                      html_exhibits, near_membership, parse_header, shards)
@@ -61,9 +62,10 @@ def test_build_index_filters_items_forms_and_membership():
                             ("a6", "8-K", "2.02", "2014-12-30T21:05:00.000Z"), ("a7", "8-K", "2.02", "2021-06-01T12:00:00.000Z"), ("a8", "8-K", "2.02", "2021-01-05T12:00:00.000Z")]),
             2: submissions([("a1", "8-K", "2.02,9.01", "2020-02-03T21:05:00.000Z")])}                 # 联合申报：同一受理号挂在两家名下
     cm = pl.DataFrame({"ticker": ["A", "B", "C", "GONE"], "start": [D(2015, 1, 1)] * 4, "end": [D(2020, 12, 31)] * 4, "cik": [1, 2, 3, None]})
-    ix, st = build_index(lambda n: json.dumps(subs[int(n[3:13])]).encode() if int(n[3:13]) in subs else None, cm)
+    ix, periods, st = build_index(lambda n: json.dumps(subs[int(n[3:13])]).encode() if int(n[3:13]) in subs else None, cm)
     assert ix["accession"].to_list() == ["a1", "a3", "a8"] and dict(ix.schema) == INDEX                # a8 在出池后 5 天，先收下；a6 早于 2015，a7 离池太远
     assert ix["ts_utc"][0] == T(2020, 2, 3, 21, 5)
+    assert periods.select("cik", "period_end").rows() == [(1, D(2020, 2, 6))]                          # 只有 a4 是 10-Q
     assert st["joint_filings_dropped"] == 1 and st["ciks_without_submissions"] == [3] and st["item_202_filings"] == 6
 
 
@@ -91,15 +93,40 @@ def test_download_shards_and_resume(tmp_path):
         for f in ("ex991.htm", "ex992.htm"):
             book[header_url(7, a).rsplit("/", 1)[0] + "/" + f] = f"<p>{a} {f}</p>".encode()
     c = FakeSec(book)
-    assert download(c, ix[:4], tmp_path, per_shard=2, workers=3) == 4
+    assert download(c, ix[:4], tmp_path, per_shard=2, workers=3) == (4, [])
     assert [str(p.relative_to(tmp_path)) for p in shards(tmp_path)] == ["year=2020/part-00000.parquet", "year=2020/part-00001.parquet", "year=2021/part-00000.parquet"]
     assert not any(u.endswith(".pdf") for u in c.asked) and len(c.asked) == 4 * 3
     n = len(c.asked)
-    assert download(c, ix, tmp_path, per_shard=2, workers=3) == 1 and len(c.asked) == n + 1              # 只补新的一份，追加新分片
-    assert download(c, ix, tmp_path, per_shard=2, workers=3) == 0 and len(c.asked) == n + 1              # 404 也已记录，不再请求
+    assert download(c, ix, tmp_path, per_shard=2, workers=3) == (1, []) and len(c.asked) == n + 2              # 只补新的一份，追加新分片
+    assert download(c, ix, tmp_path, per_shard=2, workers=3) == (0, []) and len(c.asked) == n + 2              # 404 也已记录，不再请求
     df = pl.concat([pl.read_parquet(p) for p in shards(tmp_path)])
     assert df.filter(pl.col("kind") == "exhibit").height == 8 and df.filter((pl.col("kind") == "header") & pl.col("content").is_null())["accession"].to_list() == [ix["accession"][4]]
     assert not list(tmp_path.rglob("tmp-*"))
+
+
+def test_one_failing_filing_does_not_stop_the_download(tmp_path):
+    ix = index_rows(*[(f"0001-20-00000{i}", 7, T(2020, 1, 1 + i)) for i in range(3)])
+    A, B, C = ix["accession"]
+    book = {header_url(7, a): header(docs=(("8-K", 1, "a.htm"),)) for a in (A, B, C)}
+
+    class Flaky(FakeSec):
+        def get(self, url, cache=None, refresh=False):
+            if url in self.broken:
+                raise SecError(url)
+            return super().get(url)
+    c = Flaky(book)
+    c.broken = {header_url(7, B), header_url(7, C), header_url(7, C).replace("-index-headers.html", ".txt")}
+    full = b"<SEC-HEADER>\n<ACCEPTANCE-DATETIME>20200102070000\n</SEC-HEADER>\n<DOCUMENT>\n<TYPE>EX-99.1\n<SEQUENCE>2\n<FILENAME>n.htm\n<TEXT>\n<p>long body</p>\n</TEXT>\n</DOCUMENT>"
+    book[header_url(7, B).replace("-index-headers.html", ".txt")] = full                     # 清单页面 502，全文可用
+    book[header_url(7, B).rsplit("/", 1)[0] + "/n.htm"] = b"<p>news</p>"
+    assert download(c, ix, tmp_path) == (2, [C])
+    df = pl.read_parquet(shards(tmp_path)[0])
+    assert df.filter(pl.col("accession") == B)["filename"].to_list() == [None, "n.htm"] and b"long body" not in df.filter(pl.col("accession") == B)["content"][0]
+    c.broken = set()
+    assert download(c, ix, tmp_path) == (1, []) and len(shards(tmp_path)) == 2               # 只补失败的那份
+    c.broken = {u for a in ("0001-20-000007",) for u in (header_url(7, a), header_url(7, a).replace("-index-headers.html", ".txt"))}
+    with pytest.raises(SecError, match="all 1 filings"):
+        download(c, index_rows(("0001-20-000007", 7, T(2020, 2, 1))), tmp_path)
 
 
 def test_earnings_8k_needs_the_exact_item():
@@ -108,7 +135,8 @@ def test_earnings_8k_needs_the_exact_item():
     assert earnings_8k(h)["accession"].to_list() == ["a"]
 
 
-CAL = np.array([np.datetime64("2019-12-30") + i for i in range(0, 800) if np.is_busday(np.datetime64("2019-12-30") + i)])
+CAL = np.arange("2019-12-30", "2022-03-01", dtype="datetime64[D]")
+CAL = CAL[np.is_busday(CAL)]
 NEWS = "Example Inc. Reports First Quarter Results"
 LONG = "Revenue grew on strong demand in every region of the world. " * 12
 
