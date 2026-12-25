@@ -1,777 +1,903 @@
-# 《Expected Returns and Large Language Models》Qlib 复现计划
+# 交接文档：EDGAR 财报新闻稿文本意外（分支 `edgar-pead`）
 
-2026-10-22 · @DT S
+2026-12-25 定稿 · 基于计划 v2.1（2026-12-17 确认）· 读者：接手开发的 Claude Code
 
-## 1. 项目定位与目标
+这是用户确认后的定稿。相对交接原稿的全部改动列在附录 F，正文里已经改好，以正文为准。
 
-本项目在 Qlib 中复现 Chen、Kelly、Xiu《Expected Returns and Large Language Models》的核心框架：用 LLM 把个股新闻转为向量表示，再用监督模型预测次日截面收益并构建多空组合。市场选美股 S&P 500，新闻数据用免费的 FNSPID 替代原文的 Refinitiv 新闻库。全部计算（新闻清洗、嵌入、摘要、全维 Ridge、Qlib 建模、回测与分析）在 RunPod 云端一台固定配置的机器上完成；本地只有一台 MacBook Air，不装 torch 和 Qlib。代码开发全程由 Claude Code 辅助，在两处进行：Mac 本地会话负责纯逻辑、单元测试、文档与规划，Pod 上的 SSH 会话负责需要真实数据、GPU 或 Qlib 才能验证的代码；两边通过 GitHub 仓库同步。
+## 0. 怎么用这份文档
 
-**学习目标**
+你接手的是 `dingtao-shen/llm-news-alpha` 仓库的第二阶段工作。你没有看过产生这份文档的对话，所以需要的背景、已做的决定和理由都写在这里。你能访问代码仓库，并已连接到 RunPod 的 Pod（仓库工作副本在 `/workspace/repo`）。
 
-- 走通 Qlib 的完整链路：自建数据 → 自定义特征与 Handler → Dataset → Model → 回测 Strategy → SigAnaRecord / PortAnaRecord 分析。
-- 掌握另类数据因子研究的关键环节：文本时间戳与交易日对齐、前视偏差控制、高维嵌入的收缩回归与降维、与量价因子的增量检验。
-- 理解论文的研究设计逻辑：为什么用嵌入而不是 prompt 打分、为什么比较不同类别的文本表示、为什么关心 LLM 的前视偏差、为什么按市值和新闻新鲜度分组。
-- 掌握云端一体化研究环境的工程做法：固定配置、持久化存储卷、长任务后台化、吞吐实测与成本控制、AI 辅助的远程开发。
+要做的事按顺序分两大部分，中间有一个必须停下的交接点：
 
-**简历目标**
+1. **代码阶段（第 7 节，C0–C7）**：建分支，清理 FNSPID 相关代码，把整条 EDGAR 流水线的代码和测试写完。这一阶段不跑全量任务，不需要 GPU。
+2. **实验阶段（第 8 节，E0–E8）**：代码阶段验收并经用户确认后，按固定顺序集中运行数据构建、嵌入、建模和评估。只有 E4 需要 GPU。
 
-- 产出一个可公开的 GitHub 仓库和一份 3–5 页研究报告，有基线、有提升幅度、有成本假设、有至少一个消融结论。
-- 面试时能从经济逻辑、数据处理、模型选择、回测稳健性四个角度讲清楚整个项目。
+各节的作用：
 
-**范围边界**
+| 节 | 内容 |
+| --- | --- |
+| 1 | 仓库和数据的当前状态，哪些已核实、哪些要你开工时确认 |
+| 2 | 工作规则与必须停下来问用户的情形 |
+| 3–6 | 研究设计：背景、已确认的决定、目标架构、判定门 |
+| 7 | 代码阶段的逐步任务 |
+| 8 | 实验阶段的运行编排 |
+| 9 | 本轮不做的后续阶段 |
+| 10–13 | 测试方案、风险、费用估算、产出清单 |
+| 附录 | 清理清单、阶段对应表、EDGAR 接口要点、模板、定稿改动记录 |
+
+本文件就是新分支上的 `docs/plan.md`，取代 v1 的计划；v1 的计划保留在标签里。之后每次会话开始先读本文件对应的小节和 `docs/worklog.md` 最上面的几条。
+
+文中标"估算"的数字没有实测依据，以你跑出来的为准。
+
+## 1. 当前状态（2026-12-25 核对）
+
+**仓库**
+
+- `main` 在提交 `dbef1f2`（2026-10-24）。仓库是公开可读的，不要提交密钥、邮箱或任何不该公开的内容。
+- v1 已全部完成：FNSPID 新闻 → 嵌入 → 年度滚动 Ridge → 次日收益 → 五分位多空 → Qlib 融合，README 是成稿的研究报告。
+- 标签 `v1-fnspid`（指向 `dbef1f2`）和分支 `edgar-pead` 已在 2026-12-25 建好并推送。
+
+**v1 的结论（换方向的原因）**
+
+- 嵌入里有信息，但在新闻日收盘到次日开盘之间兑现；到可交易的次日开盘，日均 Rank IC 只剩 0.000–0.010。
+- 99.5% 的 FNSPID 记录只有日期，必须按 23:59 对齐，等于放弃了信号兑现的窗口。
+- 日均换手约 3.5，扣 5 bps 后所有组合为负。
+- 模型之间、文本形式之间没有可分辨的差异：16 个组合两两比较 120 对，只有 1 对显著。
+
+**开工核实的结果（C0，2026-12-25）**
+
+| 事项 | 结果 |
+| --- | --- |
+| 网络卷上 v1 的数据 | 都在；主要目录合计约 132 GB（准确用量以 RunPod 控制台为准） |
+| 历史价格包 | `/workspace/data/raw/fnspid/Stock_price/full_history.zip`，590 MB，数据止于 2023-12-28 |
+| 模型权重 | LLaMA3 两个模型的 SHA-256 全部一致；FinBERT、MiniLM、ChronoBERT 20191231–20221231 在 `hf_cache` |
+| ChronoBERT 20231231、20241231 | Hugging Face 上都有，不需要授权；E4 之前下载 |
+| FinBERT 预训练语料的截止年份 | 2019 年（论文 arXiv 2006.08097：10-K/10-Q 1994–2019，电话会 2004–2019，分析师报告 1995–2008）；早于选择期，所以 FinBERT 在选择期的结果不含记忆 |
+| 环境变量 `SEC_USER_AGENT` | 没有配置；C3 之前需要用户加到 `/workspace/.secrets/env` |
+| 2024–2026 年成分股 | 上游仓库已有这三年的文件，回放后各年衔接一致，2015–2026 共 782 只 |
+
+## 2. 工作规则
+
+### 2.1 仓库 `CLAUDE.md` 的规则继续有效
+
+开工先读 `CLAUDE.md`。其中这些规则不变：
+
+- 长任务（超过 5 分钟）一律用 `bash infra/run_bg.sh <job> <cmd...>` 启动，脚本分片写出并支持断点续跑，之后只用 `tail` 看日志。
+- 删除或覆盖 `/workspace/data`、`/workspace/hf_cache`、`/workspace/qlib_data` 下的任何文件前，先向用户确认。
+- 大文件不进 git；只有 `results/` 下的小表格与图，以及 `tests/fixtures/edgar/` 下的少量真实申报样本可以提交。
+- 不打印、不记录、不提交密钥；检查是否存在用 `test -n "$VAR"`。
+- 新依赖加到 `requirements-main.txt` 后跑 `make bootstrap`、`make lock` 并提交 lock 文件；单元测试用得到的同时加到 `requirements-dev.txt`；不在 venv-main 里安装或升级 torch。
+- 每次会话结束前在 `docs/worklog.md` 顶部追加一条。
+- 并行度用 `$NCPU`，内存按 94 GB 预算，网络卷不适合海量小文件。
+- `tests/` 下的单元测试必须不依赖 `/workspace` 就能跑通。
+- 提交信息格式 `<模块>: <做了什么>`。
+
+`CLAUDE.md` 里的项目描述、前视偏差红线、接口文件三节是 v1 的内容，在 C1 按本文件第 5 节重写。
+
+### 2.2 本轮新增的硬性规则
+
+1. 不删除、不覆盖、不写入卷上任何 v1 目录。v2 的所有产物写第 5.6 节的新目录。读 v1 目录只允许两种情况：C0 的只读盘点，以及 E1 里把 v1 的价格 CSV、历史价格包和 LM 词典复制到 v2 目录。
+2. 只向 `edgar-pead` 推送。不向 `main` 推送，不移动或删除标签 `v1-fnspid`，不强制推送。
+3. 先代码后实验：代码阶段不启动全量下载、全量嵌入或任何正式评估；实验阶段发现问题按 8.1 节的回退规则处理。
+4. 确认期（事件日在 2024-01-01 及以后）受保护：主规格写入 `docs/prereg.md` 并提交之前，不得在确认期上计算任何文本信号对漂移的结果，包括"随手看一眼"。
+5. 判定门的阈值、主规格的选择规则、样本分段、标签定义都已由用户确认，不要自行修改。你认为需要改时，停下来说明理由。
+6. 不做实盘下单，也不写会自动下单的代码。
+7. 结果如实报告。零结果、反向结果、未通过判定门都是合格的产出；不要为了通过判定门而调整口径。
+
+### 2.3 必须停下来问用户的情形
+
+- C0 发现仓库或卷的状态与第 1 节不符（例如 `main` 有新提交、标签或分支已存在、v1 数据不在了）。
+- 代码阶段结束（C7 验收后），进入实验阶段之前。
+- 每个判定门出结果时：A、B1、B2、C。
+- 冻结主规格之前（E5 末尾）。
+- 任何会删除或覆盖卷上已有文件的操作，包括 v2 目录里已存在的非空产物。
+- 需要付费数据、新的外部服务、修改 Pod 配置，或需要新的凭据。
+- 你想偏离本文件的研究设计（不是指文件名这类实现细节）。
+
+### 2.4 停下时怎么汇报
+
+每次停下给出四样东西：做了什么；证据（测试结果、日志路径、关键数字和它们所在的文件）；与预期不符或你拿不准的地方；需要用户决定的具体问题。先写结论，不要让用户从过程里找结果。
+
+### 2.5 文档与实际不符时
+
+- 文件名、函数名、参数这类实现细节以仓库实际情况为准，在 worklog 里记一句偏差即可。
+- 涉及研究设计的不符（样本、标签、对齐规则、评估方法）停下来问。
+- 本文件的清单可能有遗漏。清理时以"分支上不再有只为 FNSPID 新闻服务的代码"为目标，清单是起点不是上限。
+
+## 3. 背景与研究设计
+
+### 3.1 要做什么
+
+把数据源从 FNSPID 第三方新闻换成公司自己提交给 SEC 的财报新闻稿（8-K Item 2.02 的 Exhibit 99.1），研究"文本意外 → 公告后漂移"：用新闻稿文本预测公告窗口的超额收益，把样本外预测值当作"文本意外"，再检验它能否预测公告后第 2–60 个交易日的超额收益。
+
+**三条设计原则**
+
+1. 文本来自一手披露，归属唯一，不依赖第三方转载。
+2. 时间戳由监管系统生成，并且可以交叉核对。
+3. 持有期从 1 天拉长到数日至数十日，一天的对齐误差和交易成本不再决定结论。
+
+**目标**
+
+- 研究问题：在 S&P 500 内，财报新闻稿的文本是否含有公告后第 2–60 个交易日尚未反映的信息；控制公告窗口收益和数值盈余意外后是否仍成立；在 2024–2026 年（LLaMA3 语料截止之后）是否成立。
+- 工程目标：一条只针对 EDGAR 的干净流水线，点时可复现，后续能每日增量运行。
+- 不承诺收益。S&P 500 内得到零结果是现实的可能，零结果同样写成报告。
+
+**范围**
 
 | 做 | 不做 |
 | --- | --- |
-| 美股 S&P 500 时点成分股，2015–2023 日频，样本外测试期 2020–2023 | 盘中/高频交易 |
-| 新闻数据只用 FNSPID；Alpaca 等其他新闻源列为可扩展选项 | 第一轮同时接入多个新闻源 |
-| 三种文本输入：标题；原文（标题 + 正文前 512 token）；LLaMA3-8B-Instruct 生成的 AI 摘要 | 超过 512 token 的长文本（原文附录表 IA10 显示加长输入几乎没有增益）、财报电话会议文本 |
-| LLaMA3-8B 与按年滚动的 ChronoBERT 嵌入；FinBERT、MiniLM 为对照 | 调用付费大模型逐条 prompt 打分；LLaMA2-13B 等规模对照 |
-| 全维 Ridge（贴近原文）+ MLP、随机森林、LightGBM | 从零实现新的深度网络结构 |
-| 与 Qlib Alpha158 基线对比与融合 | 16 个国际市场的全面复现（港股只作最低优先级可选扩展） |
-| 规模分组、新闻动量衰减、成本与换手控制、文本形式对比、时间一致模型对照、时间戳精度分组 | 月频预测版本 |
-| 全部实验在云端同一台固定配置的机器上运行 | 本地训练或本地回测 |
+| S&P 500 时点成分股，2015–2026 | 第一轮扩大到全市场（需要新的价格源，列为后续选项） |
+| 8-K Item 2.02 的财报新闻稿 | 第三方新闻、电话会纪要 |
+| 公告后 2–5、2–20、2–60 日漂移 | 次日收益、隔夜窗口、盘中交易 |
+| 嵌入 + Ridge 为第一版；结构化问答特征为扩展 | 微调或训练语言模型 |
+| 回测与模拟盘准备 | 实盘下单 |
 
-## 2. 论文核心工作与模型设计分析
+### 3.2 依据
 
-论文把"个股新闻文本 → 次日收益预测"做成一条标准化的两步流水线。第一步用冻结参数的 LLM 把每篇新闻编码成向量；第二步把向量当作特征，用收缩回归（基准为 Ridge）预测收益，相当于在冻结的 LLM 上加一个线性"头"，不重新训练 LLM。在这条流水线上，论文系统比较了从词袋到 LLM 的各类文本表示。
+参考论文是 Chen、Kelly、Xiu《Expected Returns and Large Language Models》2026 年 12 月的版本（arXiv 2612.17923v1）。它的第 4 节做的就是财报新闻稿的文本意外，本计划是用免费数据在 S&P 500 上的对应实现。
 
-核心结论是：LLM 嵌入显著优于词典法、主题情绪模型和 word2vec；价格对新闻的反应存在可利用的滞后。不同类别模型之间的层级很清楚，但顶层几个 LLM 之间的差异在统计上不显著（表 4），LLaMA 家族内部换参数规模，增益也不大、不单调（附录表 IA8）。论文仍是工作论文（作者主页列为 2026 年 2 月版），获 2023 GSU-RFS FinTech 会议最佳论文奖。
-
-本节依据项目中的论文全文（SSRN 4416687 最新版）撰写，表号、图号均指该版本。
-
-**2.1 研究问题与经济逻辑**
-
-- 问题：新闻文本中是否含有尚未被价格反映的信息？用什么文本表示能最完整地提取它？
-- 逻辑：新闻信息进入价格有延迟（limits-to-arbitrage），因此当日新闻可以预测次日收益，表现为短期"新闻动量"；延迟在小盘股上更明显，大盘股的新闻效应 1–2 天内基本被吸收。
-- 方法论立场：用嵌入做"开放式"信号提取，而不是用 prompt 让模型直接判断。作者的比喻是"用网捕鱼"对"用竿钓鱼"：prompt 受研究者提问能力限制，嵌入保留文本的全部信息，再交给监督模型筛选。
-
-**2.2 数据设定（原文）**
-
-| 项目 | 原文设定 |
-| --- | --- |
-| 新闻来源 | Refinitiv 的 RTRS（路透）与 3PTY（第三方）新闻库。美股新闻分"文章"（标题 + 正文）与"快讯"（只有标题的突发新闻） |
-| 样本期 | 1996-01 至 2019-06；美股文章另延长到 2022-05，只用于稳健性与前视偏差检验 |
-| 样本量 | 过滤后美股文章 3,038,025 篇、快讯 2,935,852 条（表 2） |
-| 过滤规则 | 只保留对应单一股票的新闻；长度在 100–100,000 字符之间（快讯不适用）；用词袋表示计算，与前 5 个交易日内另一篇文章余弦相似度 ≥ 0.8 的视为重复剔除 |
-| 收益与市值 | 美股用 CRSP，国际市场用 Datastream |
-| 时间对齐 | 预测开盘到开盘收益；截至当日 9:00 ET 的新闻在当日开盘建仓，持有到下一个开盘；9:00–9:30 ET 发布的新闻挪到下一天的输入 |
-| 训练方式 | 每年滚动：8 年窗口（6 年训练 + 2 年验证），测试下一年；样本外 2004–2019，共 16 年 |
-| 嵌入 | 最后一层隐状态做均值池化；基准取文章前 512 token |
-| 组合 | 每日按预测收益做多前 20%、做空后 20%（五分位），等权与市值加权 |
-| 交易成本 | 每 100% 换手：大盘股 10 bps、小盘股 20 bps（以 NYSE 市值 20% 分位为界）；配合 EWCT 换手控制 |
-| 市场 | 美国在内 16 个市场，新闻涉及 13 种语言 |
-
-**2.3 信号构建**
-
-1. 文本表示 x_{i,t}：对每篇新闻生成一个 P 维向量。词袋类方法给出词频向量；LLM 取最后一层隐状态，对所有 token 做均值池化。
-2. 收益回归：以次日开盘到开盘收益为因变量，对 x 做 Ridge 回归，得到预期收益 r̂_{i,t+1}，正则强度在验证集上选（网格很宽，见原文脚注 18）。预测值直接作为截面排序变量。为了可比，最新版所有模型统一用次日收益做标签（脚注 10）；早期版本用"新闻前后 3 日收益符号"训练情绪分类器，已不是主分析。
-3. 非线性扩展：Lasso 明显更差；随机森林与神经网络更好（LLaMA3 嵌入下等权多空夏普分别为 5.51、5.26，Ridge 为 4.59，表 7）。作者认为信号很弱时稠密模型优于稀疏或选择性方法，因此没有使用提升树。
-
-**2.4 比较的文本表示模型**
-
-| 类别 | 模型 | 说明 |
+| 项目 | 论文 | 本计划 |
 | --- | --- | --- |
-| 词典法 | LM 词典（Loughran-McDonald） | 人工构造的金融情绪词表 |
-| 词袋 + 监督 | SESTM（Ke, Kelly, Xiu） | 从收益中学习词的情绪权重 |
-| 静态词向量 | word2vec | 词级嵌入，无上下文 |
-| 编码器 LLM | BERT-large（3.4 亿参数）、RoBERTa | 双向上下文嵌入 |
-| 解码器 LLM | LLaMA、LLaMA2、LLaMA3（8B） | 生成式模型，取隐状态作嵌入 |
-| API 嵌入 | "ChatGPT"，即 OpenAI text-embedding-3-large | 3072 维嵌入，与其他模型走同一条流水线；不是 prompt 打分。原因是 ChatGPT 本身拿不到嵌入（脚注 1） |
+| 文本 | EDGAR 上随 8-K 提交的 Exhibit 99.1；保留财务表格，推断前做匿名化 | 来源相同；去掉以数字为主的表格，不做匿名化，第一版只取前 512 token |
+| 样本 | 2012-04 至 2025-12，约 12.1 万次公告，需匹配 I/B/E/S 与 CRSP | S&P 500，2015–2026，约 2.4 万次（估算：500 家 × 4 季 × 12 年） |
+| 公告时刻 | I/B/E/S | EDGAR 受理时间（免费，偏晚不偏早） |
+| 事件日规则 | 16:00 ET 前归当日，否则归下一交易日 | 相同 |
+| 文本意外 | 对 420 个问答坐标做 Ridge，目标是公告窗口收益 CAR[0,1] | 第一版用嵌入做 Ridge，目标相同；问答特征是后续扩展 |
+| 检验对象 | 漂移 CAR[+2,+60] | 相同，另加 +5、+20 |
+| 五分位断点 | 上一日历季度全部公告的分位数 | 相同 |
+| 数值意外 | 基于分析师预测的 SUE | 时间序列 SUE（companyfacts）与公告窗口收益 |
+| 收益基准 | 5×5 规模–账面市值比匹配组合 | 减 SPY 同期收益；规模三分位为稳健性 |
+| 按市值拆分、成本分析 | 没有 | 都做，这是本计划能补的空白 |
 
-注：2022 年的早期版本主要使用 Meta 的 OPT 系列模型。
+论文报告：到第 60 天，文本意外的高低组价差 1.84 个百分点，SUE 为 1.06；2024–2025 年文本信号仍能区分漂移。
 
-**2.5 组合构建与评价**
+**两条要正视的证据**
 
-- 每日按预测收益做截面排序，做多前 20%、做空后 20%，等权与市值加权都报告，日频换仓。
-- 预测评价：每日预测与次日实际收益的截面相关系数（即 IC）的时间序列均值，并单独报告市值高于 NYSE 中位数的子样本；模型之间用 Diebold-Mariano 检验比较预测精度。
-- 分组分析：大小盘、新闻形式（快讯 / 文章 / 摘要）、含否定词的新闻、新闻主题、建仓延迟天数、短期反转双重排序。
-- 模型集成：Kelly 的演讲幻灯片称所有 LLM 的集成优于单一最优模型；但原文图 7 显示各 LLM 组合的收益高度相关，集成带来的分散化可能有限。
+- Martineau（2022）认为大盘股的公告后漂移自 2006 年起已不存在。S&P 500 正是这个子样本。
+- Wu 等（2025）用 13.8 万份新闻稿发现文本与盈余意外信息量相当、FinBERT 预测力最高，但他们预测的是公告日收益，不是之后的漂移。
 
-**2.6 主要发现（最新版数字）**
+**预期**：S&P 500 内的效应会明显弱于论文的全市场结果；样本只有论文的约五分之一，统计功效偏低。判定门因此按"是否值得扩大股票池"来设计，而不只是"是否显著"。
 
-- 收益与夏普：等权多空年化夏普 ChatGPT 4.78、LLaMA3 4.59；市值加权分别为 1.34、1.10（表 5）。
-- 预测精度：日均 IC 全样本 ChatGPT 2.68%、LLaMA3 2.45%；市值高于 NYSE 中位数的股票中分别为 1.11%、1.19%（表 3）。
-- 交易成本：LLaMA3 文章策略在 EWCT 参数 0.1 时扣费后夏普 0.77；快讯策略最高约 1.68（表 8）。换手越高，毛夏普越高、净夏普越低。
-- 新闻动量：等权多空夏普在建仓第 1 天为 4.58，推迟一天降到 1.35（表 18）；大盘股的新闻效应 1–2 天内基本被吸收（图 10）；改用收盘价成交时，市值加权夏普从 1.10 降到 0.14（附录表 IA9）。
-- 文本形式：LLM 生成的摘要比标题或全文更有效（LLaMA3 摘要等权夏普 5.42，表 16）；输入从 512 token 加长到 8K 几乎没有增益（附录表 IA10）。
-- 否定与叙事：LLM 的优势在含否定词和复杂叙事的新闻中最明显，这是词袋法的典型盲区。
-- 前视偏差：BERT、RoBERTa 在知识截止日之后的样本外表现没有下降（表 13）；实体匿名化后结论不变（表 15）；原文还引用了 He、Lv、Manela、Wu（2025）的时间一致模型结果，其组合表现与 LLaMA3 相当。
-- 国际市场：结论在 16 个市场、13 种语言中稳健。
+### 3.3 v1 留下的经验
 
-**2.7 对复现的启示**
+- 数据源自己标注的时区可能是错的（FNSPID 的 Benzinga 时间戳标 UTC，实为 UTC−8）。时间戳一律交叉核对后再用。
+- yfinance 拿不到很多退市股票的历史；批量下载要分批并限速。
+- 验证年选 λ 的噪声很大，曾让某个模型某一年的 IC 从正变负。固定 λ 的结果要同时报告。
+- 这台 L40S 有热降频，LLaMA3 的实际吞吐约每秒 6,500 token，是空载测试的 65% 左右。
+- vLLM 脚本在 `import vllm` 之前要设 `VLLM_USE_FLASHINFER_SAMPLER=0`。
+- 网络卷顺序读带宽有限，计算密集的随机读先把分片拷到容器盘。
+- `models/labels.py` 在输出已存在时拒绝运行，这个做法好，新脚本沿用。
 
-- 保留主干：嵌入 → Ridge → 截面五分位排序 → 多空回测。Qlib 部分对应 Handler → Model → Strategy。
-- 保留两类对照：一个弱文本基线（LM 词典、TF-IDF + Ridge）和一个量价基线（Alpha158），否则无法说明 LLM 嵌入的增量。
-- 保留关键分析：大小盘、建仓延迟（新闻动量）、文本形式（标题 / 原文 / 摘要）、成本与换手、否定词子样本。
-- 可简化：不做 16 个市场、不做月频、不做 LLaMA2-13B 等规模对照；ChatGPT 嵌入与模型集成列为可选扩展。
+## 4. 已确认的决定（2026-12-17，用户确认）
 
-## 3. 原文设定与复现设定的对照
+| # | 事项 | 决定 |
+| --- | --- | --- |
+| 1 | 分支名与标签名 | 分支 `edgar-pead`，标签 `v1-fnspid` |
+| 2 | 包名与键 | `news/` 改为 `filings/`，`news_id` 改为 `doc_id` |
+| 3 | 历史价格补缺模块 | 按新方向改造后保留，改名为 `data/fill_prices_archive.py` |
+| 4 | 卷上 FNSPID 数据 | 暂不删除；v2 写新目录，不覆盖 v1 |
+| 5 | 判定门阈值 | 按第 6 节的值确定，不再调整 |
+| 6 | 主规格 | 默认 FinBERT；全部候选在选择期测试后按事先写定的规则确定，冻结后再看确认期 |
 
-复现保留论文的方法主干，把付费数据和多市场替换成免费数据和单一市场；文本模型用原文主力模型之一 LLaMA3-8B，并加入时间一致的 ChronoBERT 作为前视偏差对照。每处替换都是一个可写进报告的差异化点。
+以下四项是 2026-12-25 核对文档时补定的口径，同样由用户确认：
 
-| 维度 | 原文设定 | 本项目设定 | 理由 |
-| --- | --- | --- | --- |
-| 新闻数据 | Refinitiv（付费），过滤后美股文章约 304 万篇 | [FNSPID](https://huggingface.co/datasets/Zihan1004/FNSPID)：1999–2023 年、约 1,570 万条、4,775 只历史 S&P 500 标的；新闻原始文件 `nasdaq_exteral_data.csv` 23.2GB 与 `All_external.csv` 5.73GB | 免费、带时间戳与 ticker、以 S&P 500 公司为抓取范围 |
-| 时间戳精度 | 全部精确到分钟 | 混合：一部分精确到秒，相当一部分只有日期（时间为 `00:00:00`） | 见 3.1；对齐规则相应分层 |
-| 新闻过滤 | 单一股票、长度 100–100,000 字符、5 个交易日内余弦相似度 ≥ 0.8 视为重复 | 同左；近似重复按同一股票内比较；另按语言过滤掉俄语记录 | 对齐原文，减少重复新闻造成的伪信号 |
-| 文本范围 | 文章前 512 token；另比较快讯与 AI 摘要 | 三种：标题（全集可用）；原文（标题 + 正文前 512 token，仅正文可用的子集）；LLaMA3-8B-Instruct 生成的摘要（同上） | 对应原文的文本形式比较；FNSPID 没有"快讯"，用标题近似 |
-| 股票池 | 16 个市场中有新闻的股票 | 美股 S&P 500 时点成分股 | 数据可得；时点成分股控制幸存者偏差 |
-| 样本期 | 1996–2019，样本外 2004–2019 | 2015–2023，样本外 2020–2023 | FNSPID 止于 2023；2015 年后新闻密度更高 |
-| 文本表示 | BERT、RoBERTa、LLaMA 1/2/3、OpenAI 嵌入 | LLaMA3-8B（主力）；ChronoBERT 按年滚动版本（时间一致对照）；FinBERT、MiniLM（对照） | LLaMA3 是原文稳健性分析的主力模型；ChronoBERT 直接回应前视偏差质疑 |
-| 嵌入维度 | 模型原始维度 | Ridge 用全维（LLaMA3 为 4096 维）；MLP 与随机森林用 PCA 256 维；Qlib 用 PCA 64 维；PCA 只在 2015–2018 年拟合一次 | 全维 Ridge 贴近原文；降维控制 Qlib 字段数量 |
-| 训练方式 | 年度滚动：6 年训练 + 2 年验证，测下一年 | 年度滚动：4 年训练 + 1 年验证，测下一年 | 样本期较短，按比例缩短窗口 |
-| 弱文本基线 | LM 词典、SESTM、word2vec | LM 词典情绪分 + TF-IDF + Ridge | 保留"LLM 相对词袋法的增量"这一核心对照 |
-| 量价基线 | 过去收益等技术信号 | Qlib Alpha158 + LightGBM | Qlib 原生，便于做融合与增量检验 |
-| 预测模型 | Ridge（基准）、Lasso、随机森林、神经网络 | 全维 Ridge（主）、MLP、随机森林、LightGBM | LightGBM 是偏离原文的选择（原文未用提升树），用于 Qlib 融合 |
-| 标签 | 次日开盘到开盘收益 | 同左（主）；收盘到收盘为稳健性 | 与原文一致 |
-| 新闻时间对齐 | 9:00 ET 截止，9:00–9:30 的新闻归下一天 | 分层：有时刻的记录用 9:00 ET 规则；仅有日期的记录视为当日 23:59 发布，次日开盘建仓。16:00 ET 截止为稳健性口径 | 仅日期记录只能保守处理，只会推迟信号、不会引入前视偏差 |
-| 组合 | 五分位多空，等权与市值加权 | 同左（主）；十分组为稳健性；Qlib TopkDropout 多头为补充 | 与原文一致 |
-| 交易成本 | 10/20 bps（按市值）+ EWCT | 10 bps（S&P 500 成分股都按大盘股）+ EWCT；另报告 0/5/10/20 bps 敏感性 | 与原文一致 |
-| 算力 | 未披露 | RunPod L40S 48GB 一台，Secure Cloud 按需，全程固定配置 | 见第 5 节 |
-| 市场 | 16 个市场 | 美股；港股作最低优先级可选扩展 | 集中精力于美股主线 |
+| # | 事项 | 决定 |
+| --- | --- | --- |
+| 7 | 双重股权公司 | 同一公司同时有多只成分股时，只留一只代表股票：GOOGL、FOXA、NWSA、UAA、DISCA、CMCSA。对应的 GOOG、FOX、NWS、UA、DISCK、CMCSK 不生成事件 |
+| 8 | 季度序列的 t 值 | Fama–MacBeth 的 Newey–West 滞后取 1 期，不用 `nw_tstat` 的日频默认值 5；B1 的阈值 2 不变 |
+| 9 | 判定门的口径 | 判定只控制 `car01`；B1 的"至少两个嵌入模型"与主规格用同一个漂移窗口，LLaMA3 只算一个；B2 的五分位价差用上一季度的断点（见第 6 节） |
+| 10 | 确认期的价格缺口 | 接受缺口，不买数据；接入报告单列有价格的事件占比，并注明幸存者偏差 |
 
-**3.1 FNSPID 数据实况**
+第 8 项的理由：选择期只有 16 个季度。用独立正态数据模拟，没有真实效应时 t 值超过 2 的概率，滞后 5 期是 8.3%，滞后 1 期是 4.6%。
 
-以下事实决定了模块 2 的设计，写进报告的数据部分：
+第 10 项的背景：v1 靠历史价格包补价的股票加上 WBD，有 26 只在 2024 年后仍是成分股，约占成员日的 2.6%；其中约 7 只看起来只是改名，可能用新代码补上。
 
-- 构成：作者自己从 nasdaq.com 两阶段抓取（先抓标题与 URL，再按 URL 抓正文），再合并 Bloomberg、Reuters、Benzinga、Lenta 的既有公开数据。数据集是"nasdaq.com 全文 + 第三方历史数据拼接"的混合体。
-- 字段：`Date, Article_title, Stock_symbol, Url, Publisher, Author, Article, Lsa_summary, Luhn_summary, Textrank_summary, Lexrank_summary`。每行是一个（新闻，股票）对，同一篇新闻可出现在多个 ticker 下。
-- 时间戳精度混杂：数据卡预览里，2020 年 5 月之前的 Benzinga 记录几乎全部是 `00:00:00 UTC`，之后才出现具体时刻。nasdaq.com 抓取部分的精度待模块 2 统计。
-- 正文缺失：Benzinga 来源的记录 `Article` 为空，只有标题和 URL。正文集中在 nasdaq.com 抓取部分，其中不少是 Zacks、Motley Fool 等转载的评论性文章，性质与原文的路透新闻有差异。
-- 时区未经验证：数据卡标注 UTC，但部分记录的时刻在 UTC 和美东两种解读下都不合理，必须抽样校验。
-- 文件质量：CSV 列类型不一致（数值列里出现俄语字符串，Hugging Face 数据查看器因此解析失败）；正文字段含换行与引号；含俄语 Lenta 记录。
-- **news_id 定义（固定，不再改动；实现见 `news/news_id.py` 与 `news/parse_fnspid.py`）**：`norm_url` = 小写、去首尾空白的 URL，去掉开头的 `http://`/`https://` 与 `www.`，去掉第一个 `#` 或 `?` 及其后内容，去掉结尾 `/`；`norm_title` = 小写、去首尾空白、连续空白折叠为一个空格的标题；`news_id = sha256(norm_url + "\n" + norm_title)` 十六进制前 24 位。空 URL 或空标题按空串参与。同一篇新闻在多个 ticker 下得到同一 news_id。
-- 许可：Hugging Face 数据卡标 CC BY-NC 4.0，GitHub README 写明可自由使用；本项目按研究用途使用，报告中两者都写明；仓库不重新分发原始新闻与摘要全文。
+第 6 项的理由：v1 已经表明模型之间的差异主要是噪声，在全部样本上挑"最好的"多半挑中运气。所以测试和挑选都限制在 2020–2023 年，2024 年起的样本留作一次性确认。
 
-**3.2 解析后的实况修正（2026-10-22，模块 2 任务 1–2 实测，详见 `results/news/fnspid_parse_report.md`）**
+## 5. 目标架构
 
-- `All_external.csv` 是 `nasdaq_exteral_data.csv` 的真子集：共有的 11,551,494 个 news_id 两边 ticker、行数、日期、正文标记完全一致。流水线只用 nasdaq 文件；All_external 不再解析。
-- 全部 28.6M 行中 9.8M 行没有 ticker（Reuters 856 万行有时刻但无 ticker，另有 Seeking Alpha、Lenta、Bloomberg 等）。带 ticker 的行 5.74M，其中**有时刻的只有 1.4%**（约 8.3 万行，集中在 2020 年 Benzinga）；nasdaq.com 全文 2015–2022 年时刻可用率为 0。影响：主口径实际上几乎全由"仅日期 → 当日 23:59 → 下一交易日开盘"规则覆盖；表 A 的"有时刻"一栏样本很薄，16:00 ET 稳健性口径与主口径几乎相同，新闻动量"第一天效应"只能在小子集上检验，结论会弱。模块 2 任务 4 的重心改为验证**仅日期记录的日期可靠性**：抽样核对 FNSPID 日期不早于页面真实发布日（晚于只推迟信号，早于才是前视偏差）。
-- 正文全部来自 nasdaq.com（带 ticker 且有正文 2.49M 行）；Benzinga 记录只有标题且止于 2020-06。2021–2023 年只剩 nasdaq.com 全文，训练期（Benzinga 标题为主）与测试期后半段来源构成不同。影响：报告中增加"按来源拆分"维度，Benzinga 仅标题记录对应原文的"快讯"，nasdaq.com 全文对应"文章"。2023 年一篇文章平均挂 4.2 个 ticker（19,497 篇挂了 10 个以上，是榜单类文章），单一股票规则会剔掉其中大部分，按原文规则不改。
-
-**预期信号强度**
-
-S&P 500 成分股基本都在 NYSE 市值中位数之上，相当于原文"市值高于 NYSE 中位数"的子样本。这个子样本中，LLaMA3 的 IC 约 1.2%、BERT 约 0.6%，全样本则为 2.45%（表 3）。再考虑到 FNSPID 的覆盖不如 Refinitiv、部分记录只有日期，本项目的合理预期是：纯文本信号 IC 在 0.5%–1% 之间或更低，市值加权多空夏普明显低于原文。信号弱于原文本身符合"大盘股信息效率更高"这一结论，报告中不视为失败。
-
-**本项目的三个差异化点**
-
-1. 时间一致模型对照：原文已做知识截止日后的样本外检验、实体匿名化，并引用了 ChronoBERT 作者的结果。本项目在免费数据和大盘股上复验这一结论：用按年滚动的 ChronoBERT（测试第 Y 年只用知识截止 Y−1 年底的版本）对照知识截止 2023 年 3 月、覆盖测试期的 LLaMA3-8B。
-2. 增量信息检验：文本因子与 Alpha158 的相关性、融合后 Rank IC 的提升幅度。原文主要比较文本模型之间的差异。
-3. 免费数据下的可复现性：报告 FNSPID 覆盖率、时间戳精度分布、信号强度相对原文的差距及其来源；按"有时刻 / 仅日期"两个子集分别报告 IC，检验 AI 摘要在免费数据上是否仍是最优输入。
-
-## 4. 模块化复现计划
-
-计划分 9 个模块。模块 0 搭环境；模块 1 产出量价基线与股票池；模块 2–3 产出新闻表、嵌入、摘要与全维 Ridge 预测；模块 4–6 产出主结果与分析；模块 7 为扩展实验；模块 8 收尾。除代码开发与最终作图外，所有模块都在云端同一台机器上运行。模块 0 和模块 1 的产出是所有后续实验的对照组，最先做完并冻结。
-
-**流水线总览**
+### 5.1 目录
 
 ```text
-价格流：时点成分股 + yfinance → Qlib 二进制 + 交易日历 → Alpha158 + LightGBM 基线（冻结）
-
-新闻流：FNSPID 原始 CSV → 来源统计、解析、语言过滤、时区校验
-        → 单一股票 / 长度 / 近似重复三条过滤
-        → 分层对齐（有时刻：9:00 ET 规则；仅日期：当日 23:59）→ news_clean.parquet
-        → 三种文本 → LLaMA3-8B / ChronoBERT / FinBERT / MiniLM 嵌入（+ Instruct 生成摘要）
-        → 股票-日聚合 → 全维 Ridge（年度滚动）→ 样本外预测 pred.parquet
-        → PCA-256 / PCA-64
-
-汇合：  Qlib Handler（Alpha158 + PCA-64 + news_cnt + has_news）→ Ridge / LightGBM / MLP
-        → SigAnaRecord / PortAnaRecord → 五分位多空、成本、分组与稳健性分析
-        → results/ 表格与图表（唯一回传本地的产物）
+filings/                      # 原 news/
+  edgar_client.py             # 限速、User-Agent、磁盘缓存、重试
+  sources/edgar8k.py          # 索引 → 下载 → 解析 → docs.parquet
+  parse_exhibit.py            # HTML → 标题、叙述正文、表格字符数
+  events.py                   # docs → events.parquet（事件日、合并、标记）
+  align.py  filters.py  schema.py
+  validate_timestamps.py      # UTC 与美东时间交叉核对、事件日校验
+data/      cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_prices_archive.py（改名）  其余保留
+text/      embed.py  pooling.py  batching.py  bow_baseline.py
+models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  run_downstream.sh
+analysis/  event_study.py（新）  longshort.py  dm_test.py  baseline_report.py  incremental_test.py
+qlib_ext/  本轮不改
+docs/      plan.md（本文件）  worklog.md  prereg.md（E5 生成）
+tests/fixtures/edgar/         # 提交进仓库的真实申报样本
 ```
 
-模块之间只有三个接口文件：`news_clean.parquet`（新闻表）、嵌入分片（以 news_id 为键）、`pred.parquet`（datetime × instrument × score）。接口固定后，换数据源、换模型、换口径都只改一个模块。
+### 5.2 接口文件
 
-**模块 0：环境（Mac + RunPod）——已完成**
-
-- 目标：云端固定配置可用、持久化环境建好；本地能写代码、跑样本测试；Claude Code 本地会话与 Pod 上的 SSH 会话都能用。
-- 建成的环境（细节见仓库 `infra/runpod_template.md` 与 `infra/bootstrap.sh`）：
-  1. RunPod：SSH 公钥已加入账户；网络卷 `llm-news-vol`（US-IL-1，250GB，Standard）；自定义模板 `llm-news-l40s`（官方 PyTorch 镜像，容器盘 100GB，网络卷挂载到 `/workspace`，暴露 TCP 22 与 HTTP 8888）。
-  2. 密钥：`/workspace/.secrets/env`（权限 600）存 `HF_TOKEN`（Read 类型）、`GH_TOKEN`（只授权本仓库的 Fine-grained token，Contents 与 Pull requests 读写）、`GIT_NAME`、`GIT_EMAIL`。
-  3. 模型：LLaMA3-8B base 与 Instruct 的使用许可已获批；权重已下载到 `/workspace/hf_cache`（共约 30GB，排除了 `original/` 目录），`make verify-llama` 校验 commit 与全部分片 SHA-256 通过。
-  4. `env.sh`：插在 `~/.bashrc` 第一行，所有 shell（交互式、ssh 远程命令、Claude Code）都会加载；设置 `HF_HOME`、`PIP_CACHE_DIR`、`PYTHONPATH`、`MLFLOW_TRACKING_URI`、`VLLM_CACHE_ROOT`，按 cgroup CPU 配额设置 `NCPU` 与各类线程数，加载密钥，激活 `venv-main`（设 `VIRTUAL_ENV_DISABLE_PROMPT=1`，避免破坏 SFTP）。
-  5. `bootstrap.sh`（幂等）：配置 git 身份与凭据（token 只从环境变量读取）→ 克隆或拉取仓库到 `/workspace/repo` → 安装 `env.sh` 与自身 → 安装 tmux、gh、rsync → 建 `venv-main`（`--system-site-packages`，复用镜像自带的 torch 2.8.0+cu128，并用 constraints 锁住）与 `venv-vllm`（独立环境，vLLM 0.32.0 + torch 2.13.0+cu130）→ 从源码 editable 安装 Qlib 0.9.8 → 打印汇总。requirements 变化时自动重装。
-  6. 版本锁定：`requirements-main.lock` 与 `requirements-vllm.lock` 已提交。
-  7. Claude Desktop 的 SSH 会话已连通 `/workspace/repo`，能正确识别环境与 `CLAUDE.md` 的约定。
-- 验收实测：
-  - L40S 显存 46068 MiB；驱动 595.91.07（最高支持 CUDA 13.2）；这台宿主机 cgroup CPU 配额 17.85 核（`NCPU=17`）、内存上限约 125GB。不同宿主机配额不同，代码按 94GB 内存预算。
-  - `smoke-embed`：LLaMA3-8B 从卷上加载 8.3 秒、占显存 15.0GB；单条与批量嵌入余弦 0.99996（padding 屏蔽正确）；32 × 512 token 吞吐 11,144 tokens/s，约合每 100 万篇（450 token）11.2 小时；峰值显存 19.1GB。
-  - `smoke-vllm`：需设 `VLLM_USE_FLASHINFER_SAMPLER=0`（本机没有 nvcc，FlashInfer 采样算子无法 JIT 编译）；KV cache 21 GiB、171,984 token；10 条摘要中 3 条加入了原文没有的内容，其中 1 条与原文矛盾（见模块 3 任务 4）。
-  - import 耗时（冷启动）：venv-main 21 秒、venv-vllm 12 秒，待复测；若持续偏慢，再考虑把 venv 打包后每次解压到容器盘。
-
-**模块 1：价格数据、股票池与市值（云端）**
-
-- 目标：2015–2023 年 S&P 500 时点成分股的日频 OHLCV，转为 Qlib 二进制格式；准备近似历史市值；跑出并冻结 Alpha158 + LightGBM 基线。
-- 现状约束：Qlib 官方美股数据止于 2020-11-10（[Issue #687](https://github.com/microsoft/qlib/issues/687)）；Yahoo collector 的美股股票列表接口已失效（[Issue #1953](https://github.com/microsoft/qlib/issues/1953)）；yfinance 批量下载会触发限流（[yfinance Issue #2422](https://github.com/ranaroussi/yfinance/issues/2422)）。因此价格数据必须自建。
-- 任务：
-  1. 股票池：从 [S&P 500 时点成分股数据](https://github.com/shardul0701/SP500-Survivorship-bias-data-2004-2026) 生成每只股票的进入/退出日期，写成 Qlib `instruments/sp500.txt`（格式 `ticker\tstart\tend`）。
-  2. 下载：yfinance 分批（每批 20–50 只）、批间 sleep 1–2 秒、失败重试 3 次、落地 CSV 缓存到卷上。字段 date, open, high, low, close, volume，另加 `factor = adj_close / close` 作为复权因子。
-  3. 转换：`python scripts/dump_bin.py dump_all --csv_path /workspace/data/prices --qlib_dir /workspace/qlib_data/us_sp500 --include_fields open,close,high,low,volume,factor`。
-  4. 基准：下载 SPY 并一同 dump。
-  5. 质检：统计可下载比例（退市股票往往缺失）、单日收益绝对值大于 50% 的记录、成交量为 0 的天数。
-  6. 历史市值：首选 SEC EDGAR companyfacts 接口提供的历史流通股数，乘以收盘价得到近似市值；覆盖率不足时，用 20 日平均成交额作规模代理，并在报告中注明。
-  7. 基线：复制 `examples/benchmarks/LightGBM/workflow_config_lightgbm_Alpha158.yaml` 为 `configs/baseline_alpha158.yaml`，修改 `provider_uri`、`region: us`、`market: sp500`、`benchmark: SPY` 与时间段，`qrun` 跑通并记录基线 IC 与回测曲线。
-- 验收：覆盖率报告（成分股总数、成功下载数、按年份分布）；市值覆盖率；MLflow 中有基线的 SigAnaRecord 与 PortAnaRecord 输出。
-
-**模块 2：新闻处理与时间对齐（Mac 样本开发，云端全量）**
-
-- 目标：得到无前视偏差的新闻表（以 news_id 为键，带时间戳精度标记），以及 (trade_date, ticker) 粒度的新闻面板。
-- 开发方式：用 `curl -L <文件地址> | head -n 300000 > dev_data/sample.csv` 流式截取前几十万行作为开发样本（截断处可能落在某篇正文中间，丢弃最后一条即可），解析、过滤、对齐的纯逻辑与 pytest 在 Mac 上写。原始文件直接下载到卷上，涉及全量数据的统计、时区校验与性能调试在 Pod 会话里做。
-- 任务：
-  1. 读取：全部列按字符串读取（DuckDB `read_csv(..., all_varchar=true)` 或 polars `infer_schema=False`），再逐列转换；必须用正规 CSV 解析器处理正文中的换行与引号。按规范化 URL + 规范化标题的 sha256 前 24 位生成 news_id（定义见 3.1 节，固定不改）。
-  2. 来源与精度统计：按 Publisher / URL 域名统计条数、时刻可用率（时间是否为 `00:00:00`）、正文可用率、每年条数。这张表决定后面所有口径，放在最前面做。
-  3. 语言过滤：剔除俄语（Lenta）记录；只保留 2015 年以后、标题非空的记录。
-  4. 时区校验：从有时刻的记录中随机抽 100 条带 URL 的 Benzinga / nasdaq 记录，抓原文页面上的发布时间与 FNSPID 时间戳比较，确定偏移（0 小时为 UTC，4–5 小时为美东）；若样本内不一致，则这一来源的时刻全部作废，按仅日期处理。再从仅日期的记录中抽 100 条，确认页面日期不晚于 FNSPID 日期。校验结果写进 README。
-  5. Ticker 映射：处理代码变更（如 FB→META）与已退市股票；无法映射的记录单独统计。
-  6. 过滤（对齐原文）：
-     - 单一股票：同一 news_id 出现在多个 ticker 下的，整篇剔除（Benzinga 的"今日异动股票"类列表会被这条规则自然剔除）；
-     - 长度：正文长度不在 100–100,000 字符之间的剔除（只有标题的记录不适用）；
-     - 近似重复：用词袋表示，与同一股票前 5 个交易日内文章的余弦相似度 ≥ 0.8 的剔除。
-  7. 分层对齐（主口径）：统一成一个函数。对美东时间戳 τ，找到第一个满足"τ 早于当日 9:00"的交易日 d，这条新闻归入 d 的前一个交易日 t 的特征；标签是 t+1 开盘买入、t+2 开盘卖出，即在 d 开盘建仓。有时刻的记录直接代入 τ；仅有日期 c 的记录令 τ = c 当日 23:59:59 ET 再代入，效果是在 c 之后的第一个交易日开盘建仓。周末与节假日由同一条规则自动处理，交易日历用 Qlib 的 `D.calendar()`。每条记录保留 `time_precision ∈ {second, day}`。
-  8. 稳健性口径：同时产出 16:00 ET 截止版本（有时刻且 16:00 前的归当日，其余归下一交易日；仅日期记录与主口径相同）。
-  9. 统计：每年新闻条数、每只股票的新闻天数、有新闻的股票-日占比（按规模分组、按精度分组）、各过滤步骤剔除的条数。
-- 验收：`news_clean.parquet`（news_id、ticker、美东时间戳、time_precision、标题、正文、两种口径的特征日）；来源与精度统计表；时区校验记录；随机抽 50 条人工核对日期归属。
-
-**模块 3：嵌入、摘要与全维 Ridge（云端 GPU）**
-
-- 目标：在云端产出全部嵌入、AI 摘要、全维 Ridge 的样本外预测，以及降维特征和统计量；产物全部留在卷上。
-- 任务：
-  1. 吞吐实测：先用 1,000–5,000 篇真实新闻实测各模型的每秒 token 数，并调大 batch（模块 0 的 smoke 测试只用了 19GB 显存），按实测值修正第 5 节的耗时与预算后再放量。模块 0 的初测为 LLaMA3-8B 11,144 tokens/s（32 × 512 token）。
-  2. 三种文本：标题（全集）；原文（标题 + 正文，按各模型的分词器截断到前 512 token；仅正文可用的子集）；摘要（任务 4 的产出；同上）。
-  3. 嵌入模型。均取最后一层隐状态做均值池化，以 news_id 为键、float16 分片写入卷，支持断点续跑：
-     - LLaMA3-8B base：4096 维，bf16 推理；
-     - ChronoBERT 按年滚动：测试第 Y 年用知识截止到 Y−1 年底的版本（`manelalab/chrono-bert-v1-<Y−1>1231`），只对该滚动窗口的 6 年数据做嵌入；
-     - FinBERT（`yiyanghkust/finbert-pretrain`）与 MiniLM（`all-MiniLM-L6-v2`）作对照。MiniLM 最长只能输入 256 token，报告中注明截断差异。
-  4. AI 摘要：在 `venv-vllm` 里用 LLaMA3-8B-Instruct + vLLM 批量生成，固定解码参数（temperature = 0），脚本在 `import vllm` 之前设 `VLLM_USE_FLASHINFER_SAMPLER=0` 与 `OMP_NUM_THREADS=4`。
-     - 放量前先改提示词：模块 0 的旧提示词在 10 条里有 3 条"加料"（补充后果、补充动机、写出与原文矛盾的"未披露"）。新提示词明确禁止推断原因、后果与动机，禁止写"某信息未披露"，改为 1–2 句，并加 1–2 个示范；
-     - 用同一批 50 条真实新闻对比新旧提示词的加料率，选更好的一版；
-     - 放量后随机抽查 100 条，记录引入原文以外信息的比例与类型，写进报告；
-     - 摘要再用任务 3 的各模型做嵌入。
-  5. 股票-日聚合：主口径对同一 (trade_date, ticker) 的多篇新闻嵌入取均值，同时记录 `news_cnt`、`has_news` 与该日新闻中有时刻记录的占比；对照口径为"每篇单独预测，再按股票-日对预测取均值"。
-  6. 全维 Ridge（充分统计量写法）：
-     - 按年累加 X′X、X′1、X′y、y′1（float64）。所有标签在同一遍计算中完成：主标签、建仓推迟 1–4 天的收益、收盘到收盘收益、16:00 截止版本的标签；同时按 `time_precision` 子集分别累加一份；
-     - 读取嵌入分片时按年先拷到容器盘再计算（网络卷顺序读带宽有限）；
-     - 每个滚动窗口：训练年的统计量相加 → 中心化 → 对 X′X 做一次特征分解 → 一次写出整个 λ 网格的解 → 在验证年选 λ → 输出测试年的样本外预测；
-     - 对每种文本 × 每个嵌入模型重复。
-  7. PCA：只在 2015–2018 年的数据上拟合一次。这段时间早于所有验证期与测试期，对每个滚动窗口都没有泄漏。导出 256 维（MLP 与随机森林用）与 64 维（Qlib 用）特征；记录累计解释方差，并检查第一主成分是否只在度量文本长度。
-  8. 弱文本基线：Loughran-McDonald 词典的正负词计数差作为情绪分；TF-IDF（最多 5,000 维）+ Ridge，同样按年度滚动。
-  9. 健全性检查：抽几条新闻看最近邻是否语义相近；比较同一新闻在不同模型下预测值的相关性。
-- 验收：嵌入覆盖率表（每种文本 × 每个模型 × 精度子集）；摘要抽查记录；各模型 × 各文本的样本外 IC 初表；卷上产物清单与校验和。
-- 云端耗时与费用见第 5 节。
-
-**模块 4：Qlib 数据集与 Handler（云端）**
-
-- 目标：三套可直接被 Qlib Model 消费的数据集：纯量价、纯文本、融合；并把全维 Ridge 的预测接入 Qlib 的记录与回测流程。
-- 任务：
-  1. 特征入库，二选一。方式 A：把 64 维 PCA 嵌入（`$emb_0` … `$emb_63`）、`news_cnt`、`has_news` 与价格合并到同一组 CSV 后重新 `dump_all`，之后可在表达式中直接写 `$emb_0`、`Mean($emb_0, 5)`。方式 B：用 `StaticDataLoader` 读取 parquet，再用 `NestedDataLoader` 与 Alpha158 的 `QlibDataLoader` 拼接。先用 A。
-  2. Handler：继承 `DataHandlerLP`。推断期处理器用 `RobustZScoreNorm`（截面标准化、裁剪离群值）与 `Fillna`；学习期处理器用 `DropnaLabel` 与 `CSRankNorm`（标签截面排名化）。无新闻的股票-日把嵌入填 0，并靠 `has_news` 区分。
-  3. 标签：主口径 `Ref($open,-2)/Ref($open,-1)-1`，即 t+1 开盘买入、t+2 开盘卖出，与 9:00 ET 截止一致。副口径 `Ref($close,-2)/Ref($close,-1)-1`。
-  4. 切分：年度滚动（4 年训练、1 年验证、1 年测试），测试期 2020–2023，共 4 组 segments；用 Qlib `RollingGen` 或自写循环生成。每组的标准化统计量只用该组训练期拟合。
-  5. 外部预测接入：写一个读取 Ridge 预测文件的 Model 封装（`fit` 为空，`predict` 返回对应 segment 的预测），让全维 Ridge 的预测也走 SignalRecord、SigAnaRecord、PortAnaRecord。
-  6. YAML：`baseline_alpha158.yaml`、`news_only.yaml`、`fusion.yaml` 只在 handler 部分有差异；另加 `external_ridge.yaml`。
-- 验收：`dataset.prepare("train")` 返回的列数、缺失率符合预期；四个 YAML 均能被 `qrun` 加载；外部预测在 Qlib 中算出的 IC 与模块 3 算出的一致。
-
-**模块 5：模型训练（云端）**
-
-- 目标：两张主结果表。
-- 任务：
-  1. 表 A（复现原文）：文本表示 {LM 词典, TF-IDF, MiniLM, FinBERT, ChronoBERT, LLaMA3-8B} × 文本类型 {标题, 原文, 摘要}，模型统一为全维 Ridge。指标为日均 IC、等权与市值加权五分位多空夏普；模型之间做 Diebold-Mariano 检验。按"全样本 / 有时刻子集 / 仅日期子集"三栏报告。
-  2. 表 B（Qlib 增量检验）：特征 {Alpha158, 新闻 PCA-64, 融合} × 模型 {Ridge, LightGBM, MLP}，每组至少 3 个随机种子：
-     - Ridge：`qlib_ext/models.py` 中封装 sklearn `Ridge`（用于 PCA 特征），正则强度在验证年上选；
-     - LightGBM：`qlib.contrib.model.gbdt.LGBModel`，`num_leaves` 31–63、学习率 0.02–0.05、`feature_fraction` 0.8、验证集早停，16 线程。报告中注明原文未用提升树；
-     - MLP：`qlib.contrib.model.pytorch_nn.DNNModelPytorch`，2–3 层、每层 256 单元、dropout 0.3，在 L40S 上训练。
-  3. 非线性复现（对应原文表 7）：在 LLaMA3-8B 原文嵌入的 PCA-256 特征上训练 MLP 与随机森林（树的数量 500 以内、`min_samples_leaf` 100），与全维 Ridge 比较。
-  4. 调参：Optuna 以验证年 Rank IC 为目标，每个模型 20 次试验以内；测试期只评估一次。
-  5. 记录：每次训练用 `R.start(experiment_name=...)` 包裹，`SignalRecord` 保存预测，`SigAnaRecord` 计算 IC、ICIR、Rank IC、Rank ICIR。MLflow 目录放在卷上。
-- 验收：表 A、表 B（指标均值与标准差）；纯文本模型的 IC 显著异于 0 是后续分析的前提。
-
-**模块 6：回测与分析（云端；作图可在 Mac）**
-
-- 目标：把预测转成可比较的组合表现，完成论文的核心分析。
-- 任务：
-  1. 五分位多空（主）：每日按预测值分五组，做多最高组、做空最低组，等权与市值加权，开盘到开盘、日频换仓，用 pandas 自写实现。十分组作为稳健性检验。
-  2. 交易成本与换手：按原文成本模型，每 100% 换手扣 10 bps；用 EWCT 控制换手（每日只调整 ω 比例的仓位，ω 取 0.1–0.9），报告换手率、毛夏普与净夏普（对应原文表 8）。另画 0/5/10/20 bps 的成本敏感性曲线。
-  3. Qlib 多头回测（补充）：`TopkDropoutStrategy`（topk 50、n_drop 5），`deal_price: open`，基准 SPY；`PortAnaRecord` 输出年化超额、信息比率、最大回撤、换手。
-  4. 新闻动量：建仓推迟 k 天（k = 1…5）的多空表现（对应原文表 18）；预测值对 1、2、3、5、10 日后收益的 IC 衰减曲线。第一天效应只在有时刻子集上检验，仅日期子集的结果单列。
-  5. 规模分组：S&P 500 内按市值分三组，报告 IC 与多空收益，检验"规模越小信号越强"。
-  6. 文本形式：标题 vs 原文 vs 摘要（对应原文表 16），在正文可用的子集上比较。
-  7. 稳健性：16:00 ET 截止版本；收盘到收盘成交（对应原文附录表 IA9）；单篇预测再聚合的口径；十分组。
-  8. 新闻新鲜度：比较"当日有新闻"与"嵌入前向填充 5 日"两种特征下的 IC。
-  9. 否定词子样本：标题或正文含 not、no、never、miss、fail 等词的子样本中，比较词典情绪分与 LLM 嵌入的 IC。
-  10. 短期反转对照（可选）：过去 5 日收益与新闻预测的 5×5 双重排序，检验新闻信号不是反转信号的变形（对应原文表 17 与图 9）。
-  11. 图表：累计多空收益（含成本）、分组收益柱状图、IC 时序、衰减曲线、成本与换手曲线，用 `qlib.contrib.report` 与 matplotlib 产出。数字表与图存入仓库 `results/`，是唯一需要回传本地的产物。
-- 验收：分析脚本可从 `pred.parquet` 从头运行；每张图都有对应的数字表。
-
-**模块 7：扩展实验**
-
-- 时间一致模型对照（亮点）：同一流水线、同一测试期，比较按年滚动的 ChronoBERT、LLaMA3-8B（知识截止 2023 年 3 月，覆盖测试期）、FinBERT 与 MiniLM；按测试年拆分，看差异是否集中在某些年份；结合模块 3 的摘要抽查结果。若几者接近，说明前视偏差影响有限；若 LLaMA3 明显更好，需讨论差距中有多少来自模型能力、多少可能来自预训练语料覆盖了测试期。无论哪种结果都是可报告的发现。
-- 替代新闻源（可选，美股主线完成后考虑）：
-  - Alpaca News API（Benzinga 提供）：免费账户即可调用，历史回溯到 2015 年，时间戳精确到秒并带时区，可返回正文，按 symbols 过滤、每页最多 50 条、免费档限速约每分钟 200 次。它能让 9:00 ET 规则覆盖全部记录，并把测试期延伸到 2024–2026 做知识截止日后的样本外检验（对应原文表 13）。条款不允许再分发，仓库只放抓取脚本。
-  - `financial-news-multisource`（Hugging Face，需申请）：24 个公开新闻集的 parquet 聚合，含 FNSPID 子集并带精度标记与交易日锚点；可作便利镜像。
-  - Drinkall 的 Yahoo Finance 数据（5.1 万篇，2017–2023，分钟级，带 ticker）：只够做跨来源一致性检查。
-  - EDGAR 8-K 新闻稿：免费、受理时间精确到秒、按公司归属；不是新闻而是公告，可作精确时间戳的补充实验。
-- 模型集成（可选）：多个嵌入模型的标准化预测取均值，对应演讲中"集成优于单一最优模型"的说法；注明原文图 7 显示各 LLM 组合高度相关。
-- ChatGPT 嵌入（可选）：OpenAI text-embedding-3-large。需要在 platform.openai.com 单独开通 API 并预充值，ChatGPT 订阅不含 API 额度。用 Batch API（价格为同步接口的一半，24 小时内返回；单个批次最多 5 万条输入、文件不超过 200MB）。文本与截断规则和其他模型一致，用 tiktoken 截断到 512 token。基准情景费用约 73 美元。结果永久保存，记录模型名与调用日期。
-- Llama-3.2 1B / 3B 规模梯度（可选，低优先级）：与 LLaMA3-8B 共用词表，算力约为半个 8B 任务，基准情景约 12 美元。
-- 不做 LLaMA2-13B：它与 LLaMA3-8B 不只是参数量不同，训练数据与词表也不同，比较结果无法归因到规模；原文中 LLaMA2-13B 的等权多空夏普（4.36）反而低于 LLaMA3-8B（4.59），顶层模型之间的差异也不显著。
-- 港股迁移（最低优先级）：用恒生指数成分股与 akshare/yfinance 日线重复模块 1–6。英文新闻覆盖较少，印花税自 2023-11-17 起买卖双方各 0.1%，成本假设需相应提高。
-
-**模块 8：报告、仓库与简历**
-
-- README 结构：动机与论文摘要 → 数据实况与对齐规则（含时区校验记录、精度分布）→ 方法与配置 → 算力与成本 → 主结果表 → 核心分析 → 扩展实验 → 局限性与下一步 → 复现步骤。
-- 复现性：`make` 入口覆盖全流程（模块 0 已有 `make check-env`、`make verify-llama`、`make smoke`、`make lock`、`make test`；2026-10-24 起 `make help` 列出全部 47 个目标，覆盖模块 1–8：`universe`/`prices`/`market-cap`、`news-*`/`tz-check`、`embed*`/`summarize`/`bow`/`pca`、`labels`/`aggregate`/`ridge`/`table-a`/`downstream`、`qlib-news-dump`/`table-b`/`incremental`/`external-backtests`、`longshort`/`dm-test`/`decomposition`/`freshness`/`analyze`、`dev-sample`/`backup`）；固定随机种子；`requirements-main.txt` 与 `requirements-vllm.txt` 各一份锁定版本。
-- 数据归档：分析阶段结束前，把全维嵌入、摘要与 Ridge 统计量用 rclone 备份到对象存储（Backblaze B2 / Cloudflare R2 之类），之后删除网络存储卷。
-- 合规：FNSPID 的两种许可表述都写明；仓库只放处理脚本与结果，不重新分发原始新闻与摘要全文；LLaMA3 的使用遵守 Meta Llama 3 社区许可。
-- 简历条目按第 8 节模板填数字。
-
-## 5. 算力、存储、工作流与预算
-
-**5.1 分工原则：计算全在云端，开发按工作性质分在两处**
-
-| 位置 | 做什么 | 存什么 |
-| --- | --- | --- |
-| 云端（RunPod，一台固定配置） | 全部计算：价格数据、新闻全量清洗、嵌入、摘要、全维 Ridge、PCA、Qlib 建模、LightGBM / MLP / 随机森林、回测与分析；以及需要真实数据、GPU 或 Qlib 才能验证的代码开发与调试（Pod 上的 Claude SSH 会话） | 原始数据、清洗后文本、模型权重、全维嵌入、摘要、预测、Qlib 数据、MLflow 记录、仓库工作副本（网络存储卷 250GB） |
-| 本地（MacBook Air） | 纯逻辑代码、单元测试（`dev_data/` 小样本）、文档与规划、最终作图（Claude 本地会话）；也可以用 `ssh runpod '...'` 在 Pod 上执行命令 | 仓库、开发样本（< 2GB）、`results/` 中的表格与图（< 2GB） |
-
-不再有"把中间产物下载到本地"这一步。需要新的标签或子样本时，直接在云端重算（卷还在时开机约半小时，约 1 美元）；因此模块 3 一次性算完所有已知标签的统计量，卷保留到分析阶段结束。
-
-**5.2 RunPod 固定配置**
-
-原则：一套配置覆盖全部阶段，存成自定义模板，以后每天只做一件事——从模板部署。
-
-| 项目 | 固定值 | 理由 |
-| --- | --- | --- |
-| 云类型 | Secure Cloud，按需实例（不用 Spot） | 网络存储卷只能挂在 Secure Cloud；按需实例不会被中断 |
-| GPU | 1 × L40S 48GB | 48GB 放下 LLaMA3-8B bf16 权重（16GB）后还有 30GB 给 vLLM 的 KV cache；Ada 架构吞吐约为 A40 / A6000 的 2.4 倍，价格只高 1.85 倍，单位工作量更便宜 |
-| 配套 vCPU / 内存 | 定价页标 16 vCPU / 94GB；实测宿主机不同配额不同（一台为 17.85 核 / 125GB） | 48GB 档位里 vCPU 最多的一档；清洗去重、LightGBM、Alpha158 表达式计算都吃 CPU。线程数由 `env.sh` 按 cgroup 配额自动设置（`$NCPU`），内存按 94GB 预算 |
-| 容器盘 | 100GB | 运行时与高速暂存，Pod 停止即清空；Ridge 阶段按年把嵌入分片拷到容器盘再计算 |
-| 网络存储卷 | `llm-news-vol`，US-IL-1，250GB，Standard 档，每 GB 每月 0.07 美元 | 容量只能扩不能缩，不够再扩；它是 MooseFS 网络文件系统，`df` 显示的是整个集群，用量看控制台 Storage 页 |
-| 模板 | `llm-news-l40s`：官方 Runpod PyTorch 镜像（torch 2.8.0+cu128）另存，容器盘 100GB，网络卷挂载到 `/workspace`，暴露 TCP 22 与 HTTP 8888 | 自带 SSH over TCP 与 JupyterLab；模板里的环境变量 SSH 会话读不到，实际由 `env.sh` 注入；vLLM 装在独立 venv 里 |
-| 价格 | 每小时 1.09 美元（2026-10-08 定价页） | 以控制台实时价格为准 |
-| 唯一备选 | RTX 6000 Ada 48GB（167GB 内存、10 vCPU，每小时 0.99 美元） | L40S 缺货时使用；同为 Ada 架构、同为 48GB，代码与环境一行不改，只在部署时换 GPU 下拉项 |
-
-不选其他档位的原因：A40 / A6000（0.59 美元）是 Ampere 架构，吞吐只有 L40S 的四成，批处理总费用相近但墙上时间翻倍，50GB 内存、9 vCPU 在清洗和 Qlib 阶段明显变慢；A100 80GB（1.79 美元）的显存 8B 模型用不满；24GB 档（4090、3090、L4）跑 vLLM 批量摘要时 KV cache 太小。
-
-**5.3 本地配置（MacBook Air）**
-
-- Claude Desktop：Code 标签的本地会话，以及连接 Pod 的 SSH 会话（连接名 `runpod-l40s`，SSH host 填 `runpod`，项目文件夹 `/workspace/repo`）。
-- Python 3.12 轻量环境（`requirements-dev.txt`：numpy、pandas、polars、duckdb、pyarrow、pyyaml、pytest、matplotlib、jupyter）。不装 torch、不装 Qlib。
-- `~/.ssh/config` 的 `Host runpod` 条目（模板见 `infra/ssh_config.example`，含 `StrictHostKeyChecking no`、`UserKnownHostsFile /dev/null`、`LogLevel ERROR`、`ServerAliveCountMax 10`）；`runpod-set <IP> <PORT>` 一行更新 IP 与端口。
-- GitHub：`gh auth login` 登录（HTTPS）。
-- 磁盘占用控制在 5GB 以内：仓库、开发样本、`results/`。
-
-**5.4 工作流（Claude Code 辅助）**
-
-代码的唯一真相源是 GitHub 仓库；数据的唯一真相源是网络存储卷；Pod 是一次性的计算容器。仓库工作副本 `/workspace/repo` 在网络卷上，Terminate Pod 不会丢失未提交的改动，但仍要求及时提交。
-
-Claude Code 的两种会话，按工作性质分工：
-
-| 会话 | Claude Code 跑在哪 | 文件与 GPU 在哪 | 用途 |
+| # | 文件 | 键 | 主要列 |
 | --- | --- | --- | --- |
-| Claude Desktop 本地会话 | Mac | Mac 上的仓库与 `dev_data/` 样本 | 纯逻辑代码、单元测试、文档、规划、作图；需要时用 `ssh runpod '...'` 在 Pod 上执行命令、查看日志 |
-| Claude Desktop SSH 会话 | RunPod Pod 上 | `/workspace` 的数据、GPU 与 Qlib | 需要真实数据、GPU 或 Qlib 才能验证的代码（解析、对齐、嵌入、Handler、回测）的编写与调试；启动和监控实验 |
+| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url |
+| 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、`ts_et`、`day0`、timing（盘前 / 盘中 / 盘后）、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
+| 2 | 嵌入分片 | `doc_id` | float16 定长列表，沿用 v1 的分片格式 |
+| 3 | `pred.parquet` | `(datetime = day0, instrument)` | score（文本意外） |
 
-SSH 会话的要点：Desktop 首次连接时要从 Mac 上传助手程序，本地上行慢时可能等很久；部署结果在 `/workspace/.claude/remote`（`~/.claude` 链接到卷上），换 Pod 后可以复用，Desktop 更新后可能需要重新部署。登录用的是 Desktop 里的 Claude 账户，Pod 里不需要单独登录。两种会话的历史不共享，交接靠 `CLAUDE.md`、`docs/plan.md`（本计划）、git 提交信息和 `docs/worklog.md`。
+- `ticker` 是 `day0` 当天的成分股代码。同一公司同时有多只成分股时填代表股票（第 4 节第 7 项），所以一份申报只对应一个 ticker，`doc_id` 不会重复。
+- `docs.parquet` 按 `doc_id` 排序，行组大小等于嵌入分片大小。v1 的 `text/embed.py` 按行号切片，依赖这一点。
+- `paths.yaml` 仍按 `{dataset}` 分目录，`dataset: edgar8k`。
+- 改表结构要同步更新 `filings/schema.py`、`tests/test_interfaces.py`、`CLAUDE.md` 的接口一节和所有读写方。
 
-协作规则（写进 `CLAUDE.md`）：
+### 5.3 标签
 
-1. 同一时间只在一边改代码。
-2. 开始工作前先 `git pull`；告一段落就 commit 并 push，WIP 提交也可以。
-3. `tests/` 下的单元测试必须能在 Mac 上用 `dev_data/` 样本或手写小例子跑通，不能依赖 `/workspace`。
-4. Terminate Pod 之前确认 `git status` 干净并且已经 push。
+相对事件日 d0，收盘到收盘，用含分红的 `$adj_close`，减 SPY 同期收益。
 
-每次开工（5 分钟）：
+| 标签 | 窗口 | Qlib 表达式（未减 SPY） | 用途 |
+| --- | --- | --- | --- |
+| `car01` | d0−1 收盘 → d0+1 收盘 | `Ref($adj_close,-1)/Ref($adj_close,1)-1` | 文本意外的训练目标；动量基线 |
+| `drift_2_H`，H = 5、20、60 | d0+1 收盘 → d0+H 收盘 | `Ref($adj_close,-H)/Ref($adj_close,-1)-1` | 检验目标 |
+| `car_m1_p1` | d0−2 收盘 → d0+1 收盘 | `Ref($adj_close,-1)/Ref($adj_close,2)-1` | 稳健性：8-K 晚于新闻稿提交的情形 |
+| `pre_20_2` | d0−21 收盘 → d0−2 收盘 | `Ref($adj_close,2)/Ref($adj_close,21)-1` | 安慰剂：文本意外不应预测公告前收益 |
 
-1. RunPod 控制台 Pods → Deploy：先选网络卷 `llm-news-vol` → GPU 选 L40S（缺货时换 RTX 6000 Ada）→ 模板 `llm-news-l40s` → Deploy On-Demand。
-2. Connect → "SSH over exposed TCP" 拿到本次 Pod 的公网 IP 和端口，在 Mac 上执行 `runpod-set <IP> <PORT>`。
-3. `ssh runpod 'bash /workspace/bootstrap.sh'`（约 1 分钟）。
-4. 需要时在 Claude Desktop 里打开 SSH 会话 `runpod-l40s`。
+Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式写完后用手写价格序列的单元测试逐个核对窗口端点，不要只凭这张表。SPY 不在成分股里，要单独取它的同一表达式再按日期相减。
 
-长任务：
+### 5.4 样本分段
 
-- 超过 5 分钟的任务一律用 `bash infra/run_bg.sh <job> <cmd...>` 启动（`setsid nohup`，日志写到 `/workspace/logs/<job>_<时间戳>.log`），按 news_id 或年份分片写出、支持断点续跑。Claude 会话只负责启动和 `tail` 日志：以 Claude 账户登录时，Desktop 断开后会话的登录可能过期，不能靠会话维持长任务。
-- 跑完立即 Terminate Pod，数据留在卷上。
-
-收工：
-
-- `results/` 里的表格与图 commit 进仓库；Pod 上只提交 `results/` 小文件、lock 文件与代码改动。
-- 结束 Desktop 的 SSH 会话 → 确认 `git status` 干净且已 push → Terminate Pod（不用 Stop）。
-- 大产物在分析阶段结束时备份到对象存储，然后删卷。
-
-`CLAUDE.md` 必须写明的规则：两种会话的分工与协作规则；资源约束（`$NCPU`、94GB 内存预算、网络卷读写特性）；目录约定与三个接口文件的格式；大文件不进 git；长任务必须用 `run_bg.sh` 并分片写入；删除 `/workspace/data`、`/workspace/hf_cache`、`/workspace/qlib_data` 需确认；不打印密钥；vLLM 脚本的环境变量；前视偏差红线；每次会话结束更新 `docs/worklog.md`。
-
-**5.5 云端耗时估算（L40S，粗估）**
-
-| 任务 | 耗时 |
-| --- | --- |
-| LLaMA3-8B 原文嵌入（前 512 token） | 每 100 万篇约 11 小时 |
-| LLaMA3-8B-Instruct 摘要生成（vLLM） | 每 100 万篇约 12–13 小时 |
-| 摘要嵌入 | 每 100 万篇约 2.5 小时 |
-| 标题嵌入 | 每 100 万条约 1 小时 |
-| ChronoBERT 滚动版本 + FinBERT + MiniLM | 合计约 3–5 小时 |
-| 全量新闻清洗 | 约 1 小时 |
-| 全维 Ridge 与 PCA | 约 2–4 小时 |
-| Qlib 基线、融合模型、MLP、回测与分析 | 约 10–15 小时 |
-| 环境搭建、吞吐实测与调试 | 约 12 小时 |
-
-以上整体再加 30% 余量。估算依据：每篇约 450 token、计算量约为 2 × 参数量 × token 数、GPU 利用率约五成。模块 0 的初测（11,144 tokens/s，约合每 100 万篇 11.2 小时）与估算一致；正式数字以模块 3 任务 1 在真实新闻上的实测为准。
-
-**5.6 预算**
-
-新闻条数要在模块 2 统计后才能确定，先按三种情景估算（美元，粗估，L40S 1.09 美元/小时）：
-
-| 情景 | 新闻规模 | 批处理 GPU 小时 | 批处理费用 | Pod 上的开发与 Qlib 实验 | 存储（250GB × 3 个月） | 合计 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 低 | 150 万条，其中 100 万带正文 | 约 65 | 约 70 | 约 50 小时 ≈ 55 | 约 53 | 约 180 |
-| 基准 | 300 万条，其中 200 万带正文 | 约 105 | 约 115 | 约 60 小时 ≈ 65 | 约 53 | 约 235 |
-| 高 | 600 万条，其中 400 万带正文 | 约 180 | 约 195 | 约 90 小时 ≈ 100 | 约 53 | 约 350 |
-
-容器盘 100GB 按运行小时计费，折合每小时约 0.014 美元，忽略不计。可选加项：ChatGPT 嵌入（低 / 基准 / 高情景约 37 / 73 / 146 美元）；Llama-3.2 规模梯度（基准情景约 12 美元）。
-
-**5.7 控制费用的做法**
-
-- 费用的杠杆是 Pod 的开机小时数，不是 GPU 型号：不需要数据、GPU 或 Qlib 的工作（纯逻辑、单元测试、文档、规划）在 Mac 上做；Pod 只在需要真实数据时开，空闲就 Terminate。
-- 上云后第一件事是实测吞吐，按实测修正预算再放量。
-- 长任务后台运行、分片写入；跑完立即停 Pod。
-- 账户保持余额并设提醒：余额不足时 RunPod 会自动停掉 Pod。
-- 分析阶段结束、产物备份后，删除网络存储卷。
-
-## 6. 代码仓库结构与关键实现细节
-
-仓库按流水线阶段分目录，实验只通过 YAML 切换。
-
-仓库：[github.com/dingtao-shen/llm-news-alpha](https://github.com/dingtao-shen/llm-news-alpha)（私有）。Pod 上的工作副本在 `/workspace/repo`。
-
-```text
-llm-news-alpha/
-├── infra/                      # 模块 0（已完成）
-│   ├── bootstrap.sh            # 每次开 Pod 后执行；幂等
-│   ├── env.sh                  # 所有 shell 最先加载：路径、线程数、密钥、venv-main
-│   ├── run_bg.sh               # 长任务后台启动器（setsid nohup，日志写到 /workspace/logs）
-│   ├── check_env.sh            # 配额、GPU、import 耗时体检
-│   ├── verify_llama.py         # 核对卷上 LLaMA 3 权重的 commit 与 SHA-256
-│   ├── smoke_embed.py          # LLaMA3-8B 10 条文本嵌入 + 吞吐
-│   ├── smoke_vllm.py           # LLaMA3-8B-Instruct + vLLM 10 条摘要
-│   ├── ssh_config.example      # Mac 上 Host runpod 的模板
-│   └── runpod_template.md      # RunPod 固定配置、开工收工步骤、卷上固定位置
-├── data/                       # 模块 1
-│   ├── build_universe.py       # 时点成分股 → instruments/sp500.txt
-│   ├── download_prices.py      # yfinance 限速下载、复权因子、缓存
-│   ├── market_cap.py           # SEC 历史流通股数 → 近似市值
-│   └── dump_qlib.sh            # 调用 scripts/dump_bin.py
-├── news/                       # 模块 2
-│   ├── parse_fnspid.py         # 全字符串读取、正规 CSV 解析、news_id、语言过滤
-│   ├── source_stats.py         # 来源 / 精度 / 正文可用率统计
-│   ├── validate_timezone.py    # 抽样抓 URL 校验时区与日期约定
-│   ├── filters.py              # 长度、近似重复
-│   ├── align.py                # 分层对齐（9:00 主口径、16:00 稳健口径）
-│   ├── build_clean.py          # 标准新闻表 → 日期修正 → 对齐 → 过滤 → news_clean.parquet
-│   ├── candidates.py / ticker_map.py / news_id.py / schema.py
-│   └── sources/                # 数据源适配器（fnspid.py；以后 alpaca.py）
-├── text/                       # 模块 3
-│   ├── benchmark.py            # 各模型吞吐实测
-│   ├── embed.py                # LLaMA3-8B / ChronoBERT / FinBERT / MiniLM 均值池化嵌入
-│   ├── summarize_vllm.py       # LLaMA3-8B-Instruct 批量摘要（venv-vllm）
-│   └── bow_baseline.py         # LM 词典情绪分、TF-IDF + Ridge
-├── models/                     # 模块 3
-│   ├── ridge_suffstats.py      # 按年累加统计量、滚动 Ridge、样本外预测
-│   └── pca_export.py           # PCA-256 / PCA-64 导出
-├── qlib_ext/                   # 模块 4–5
-│   ├── handler.py              # NewsAlpha158Handler(DataHandlerLP)
-│   └── models.py               # RidgeModel、ExternalPredModel
-├── configs/                    # 模块 1、4
-│   ├── baseline_alpha158.yaml
-│   ├── news_only.yaml
-│   ├── fusion.yaml
-│   └── external_ridge.yaml
-├── analysis/                   # 模块 6
-│   ├── longshort.py            # 五分位多空（等权 / 市值加权）、EWCT、成本
-│   ├── decay_size_fresh.py     # 延后建仓、规模分组、新鲜度、否定词、精度子集
-│   ├── text_type.py            # 标题 / 原文 / 摘要对比
-│   └── report.ipynb
-├── tests/                      # pytest，Mac 上能跑：解析、过滤、对齐等
-├── results/                    # 表格与图（小文件，进 git）
-├── docs/
-│   ├── plan.md                 # 本计划
-│   └── worklog.md              # 每次会话的交接记录
-├── CLAUDE.md                   # 给 Claude Code 的工作约定
-├── Makefile                    # make help 列出全部目标
-├── paths.yaml                  # 所有数据路径
-├── pytest.ini
-├── requirements-main.txt / requirements-main.lock    # venv-main（Pod）
-├── requirements-vllm.txt / requirements-vllm.lock    # venv-vllm（Pod）
-├── requirements-dev.txt        # Mac 轻量环境
-└── README.md
-```
-
-各模块的目录目前只有 `__init__.py`，实现时按上面的文件名补上；`Makefile` 里后续模块的目标先以注释占位。
-
-**卷上的固定位置**
-
-| 路径 | 内容 |
-| --- | --- |
-| `/workspace/repo` | 仓库工作副本 |
-| `/workspace/env.sh`、`/workspace/bootstrap.sh` | 由 bootstrap 从仓库安装 |
-| `/workspace/.secrets/env` | 密钥（权限 600，永不进 git） |
-| `/workspace/venv-main`、`/workspace/venv-vllm` | 两个虚拟环境 |
-| `/workspace/src/qlib` | Qlib 源码（editable 安装，含 `scripts/dump_bin.py`） |
-| `/workspace/hf_cache` | Hugging Face 模型缓存 |
-| `/workspace/.cache/vllm` | vLLM 的 torch.compile 缓存 |
-| `/workspace/data`、`/workspace/qlib_data`、`/workspace/mlruns`、`/workspace/logs` | 数据、Qlib 二进制、MLflow、日志 |
-| `/workspace/.claude`、`/workspace/.claude.json` | Claude Code 配置与 SSH 会话的远程部署（`~` 下是指向这里的符号链接） |
-
-**分层对齐（news/align.py 的核心）**
-
-```python
-import pandas as pd
-
-def feature_day(ts_et: pd.Timestamp, precision: str, calendar: pd.DatetimeIndex,
-                cutoff="09:00") -> pd.Timestamp:
-    """返回这条新闻归入的特征日 t；在 t 之后的第一个交易日开盘建仓。
-    ts_et: 美东时间戳（仅日期的记录传入当日 00:00）；precision: 'second' 或 'day'。"""
-    if precision == "day":
-        ts_et = ts_et.normalize() + pd.Timedelta(hours=23, minutes=59, seconds=59)
-    h, m = map(int, cutoff.split(":"))
-    # 第一个满足 "ts_et 早于当日 cutoff" 的交易日 d
-    days = calendar[calendar >= ts_et.normalize()]
-    d = days[0] if ts_et < days[0] + pd.Timedelta(hours=h, minutes=m) else days[1]
-    # 特征日 = d 的前一个交易日
-    return calendar[calendar < d][-1]
-```
-
-**Handler 配置示例（fusion.yaml 中的 handler 部分，方式 A 入库）**
-
-```yaml
-handler:
-  class: NewsAlpha158Handler
-  module_path: qlib_ext.handler
-  kwargs:
-    start_time: 2015-01-01
-    end_time: 2023-12-31
-    fit_start_time: 2015-01-01   # 每个滚动窗口改为该窗口的训练期
-    fit_end_time: 2018-12-31
-    instruments: sp500
-    n_emb: 64                    # $emb_0 … $emb_63，PCA 只在 2015–2018 拟合
-    label: ["Ref($open, -2) / Ref($open, -1) - 1"]   # 与 9:00 ET 截止对应
-    infer_processors:
-      - {class: RobustZScoreNorm, kwargs: {fields_group: feature, clip_outlier: true}}
-      - {class: Fillna, kwargs: {fields_group: feature}}
-    learn_processors:
-      - {class: DropnaLabel}
-      - {class: CSRankNorm, kwargs: {fields_group: label}}
-```
-
-`NewsAlpha158Handler` 在 `get_feature_config()` 中把 Alpha158 的表达式列表与 `["$emb_%d" % i for i in range(n_emb)] + ["$news_cnt", "$has_news"]` 拼接；`news_only.yaml` 只传后者。
-
-**充分统计量 Ridge（models/ridge_suffstats.py 的核心）**
-
-```python
-import numpy as np
-
-def ridge_path(XtX, Xsum, Xty, ysum, n, lambdas):
-    """由累加统计量求中心化 Ridge 的整条 λ 路径。
-    XtX: P×P，Xsum: P，Xty: P，ysum: 标量，n: 样本数；全部用 float64 累加。"""
-    mu, ybar = Xsum / n, ysum / n
-    S = XtX - n * np.outer(mu, mu)        # Σ(x-μ)(x-μ)'
-    s = Xty - n * mu * ybar               # Σ(x-μ)(y-ȳ)
-    w, V = np.linalg.eigh(S)              # 每个窗口只分解一次
-    z = V.T @ s
-    betas = [V @ (z / (w + lam)) for lam in lambdas]
-    intercepts = [ybar - mu @ b for b in betas]
-    return betas, intercepts
-```
-
-某个滚动窗口的训练统计量等于该窗口内各年统计量之和；λ 只在该窗口的验证年上选，网格范围参考原文脚注 18。
-
-**模型封装（qlib_ext/models.py）**
-
-```python
-import pandas as pd
-from qlib.model.base import Model
-from sklearn.linear_model import Ridge
-
-class RidgeModel(Model):
-    """用于 PCA 特征的 Ridge。"""
-    def __init__(self, alpha=1.0):
-        self.model = Ridge(alpha=alpha)
-    def fit(self, dataset):
-        x, y = dataset.prepare("train", col_set=["feature", "label"], data_key="learn")
-        self.model.fit(x.values, y.values.ravel())
-    def predict(self, dataset, segment="test"):
-        x = dataset.prepare(segment, col_set="feature", data_key="infer")
-        return pd.Series(self.model.predict(x.values), index=x.index)
-
-class ExternalPredModel(Model):
-    """读取全维 Ridge 的样本外预测，接入 Qlib 的记录与回测流程。"""
-    def __init__(self, pred_path):
-        self.pred = pd.read_parquet(pred_path)["score"]   # 索引为 (datetime, instrument)
-    def fit(self, dataset):
-        pass
-    def predict(self, dataset, segment="test"):
-        idx = dataset.prepare(segment, col_set="feature", data_key="infer").index
-        return self.pred.reindex(idx)
-```
-
-**回测配置要点（port_analysis_config）**
-
-```yaml
-strategy:
-  class: TopkDropoutStrategy
-  module_path: qlib.contrib.strategy
-  kwargs: {signal: <PRED>, topk: 50, n_drop: 5}
-backtest:
-  start_time: 2020-01-01
-  end_time: 2023-12-31
-  account: 100000000
-  benchmark: SPY
-  exchange_kwargs:
-    deal_price: open
-    open_cost: 0.0005     # 单边 5 bps，买卖一轮合计 10 bps；敏感性分析中修改
-    close_cost: 0.0005
-    min_cost: 0
-    limit_threshold: null
-```
-
-**容易做错的九个实现点**
-
-1. PCA 与标准化统计量只在训练期拟合：PCA 只用 2015–2018；`RobustZScoreNorm` 的 `fit_start_time` 与 `fit_end_time` 在每个滚动窗口都要显式设为该窗口的训练期。
-2. 嵌入缓存以 news_id 为键，而不是以 (ticker, date) 为键，否则对齐规则一改就要全部重算。
-3. `deal_price: open` 配合开盘到开盘标签；若改用收盘到收盘标签，`deal_price` 也要改为 close，否则回测与 IC 不在同一口径。
-4. 无新闻的股票-日填 0 之后，`has_news` 必须进入特征，否则模型无法区分"中性新闻"与"没有新闻"。
-5. 9:00 截止与标签必须对应：特征日 t 包含截至 t+1 日 9:00 的新闻，所以标签必须是 t+1 开盘到 t+2 开盘。若错写成 t 开盘到 t+1 开盘，就用到了未来新闻。
-6. 仅日期记录的时间戳一律视为当日 23:59，绝不能视为 00:00；后者会把盘后发布的新闻算进当天开盘，引入前视偏差。
-7. 时区校验未通过的来源，其时刻全部作废，降级为仅日期处理。
-8. 充分统计量 Ridge：用中心化后的统计量求解，截距单独还原；累加一律用 float64，避免数值误差。
-9. 每个滚动窗口的 λ 只在该窗口的验证年上选，测试年只评估一次。
-
-## 6.1 数据源无关的接口约定（2026-10-23 增补）
-
-决定：先用 FNSPID 把整条流水线跑通并出报告，换数据源留作后续迭代。为此把"数据源特定"的部分压缩到一个适配器里：
-
-- **接口文件 0：标准新闻表** `embed_candidates.parquet`（`news/schema.py` 的 `STANDARD_NEWS`）：news_id、ticker、ts_utc、has_time、title、body、has_body、url、source、dataset。
-  任何新闻源的适配器（`news/sources/<src>.py`）只负责产出它；FNSPID 的适配器是 `news/sources/fnspid.py`（解析 + 低成本过滤）。
-- 之后的 嵌入（`text/embed.py`）、日期修正与对齐（`news/build_clean.py`）、聚合（`models/aggregate.py`）、Ridge、回测 全部只读接口文件，不碰任何源特定字段。
-- 嵌入分片支持增量：`text/embed.py --delta <tag>` 只嵌入目录里尚无嵌入的 news_id，写 `delta-<tag>-part-*.parquet`；读取方按 `*part-*.parquet` 读全部。
-  换源后或补 ticker 别名后只需嵌新来的新闻（2026-10-23 用它补了 BRK.B 的 1,680 条）。
-- 带 `{dataset}` 的路径按数据集分目录（`paths.yaml` 的 `dataset`，环境变量 `DATASET` 覆盖）：`/workspace/data/<dataset>/{news,emb,agg,preds}`；价格、Qlib、标签、市值与数据集无关。
-- `make downstream`：从 news_clean 重跑 聚合 → Ridge → 表 A → 多空 → DM → 信号拆分 → λ 敏感性，换源后一条命令。
-- `tests/test_interfaces.py` 对三个接口文件与标准新闻表做 schema 断言（有 dev 样本时对真实样本检查）。
-
-**FNSPID 日期修正**（`news/build_clean.py` 的 `DATE_FIXES`，依据 `results/news/tz_check_conclusions.md`）：Benzinga 有时刻记录的时间戳是 UTC−8，统一 +8 小时；
-nasdaq.com 的全部有时刻记录（都标 2023-12-16，实为抓取时间）与 2023-11-30..12-16 的抓取期打标记录剔除；nasdaq.com 日期取 FNSPID 与 URL 日期中较晚者。
-
-## 6.2 阶段计划（2026-10-23 起）
-
-| 阶段 | 内容 | 产出 |
+| 分段 | 事件日范围 | 用途 |
 | --- | --- | --- |
-| 0 收口与接口维护（完成） | 日期修正并重跑下游；6.1 节的接口约定；BRK.B 增量嵌入 | 修正后的表 A、多空表；可换源的接口 |
-| B 补齐表 A | AI 摘要（改提示词 → 50 条对比 → 放量 → 100 条抽查 → 4 个模型嵌入）；LM 词典 + TF-IDF 基线；PCA-256/64；16:00 口径 | 表 A 完整版（含 DM 检验） |
-| C Qlib 融合（模块 4–5） | PCA-64 入库、`NewsAlpha158Handler`、滚动 segments、外部预测封装；表 B：{Alpha158, 新闻, 融合} × {Ridge, LightGBM, MLP}；克制调参；反转单因子对照 | 表 B、增量检验 |
-| D 模块 6 其余 | 市值加权、十分组、建仓推迟衰减、规模分组、文本形式、否定词、新鲜度、Qlib 多头、低换手持仓 | 图 1–4、稳健性表 |
-| E 模块 7 | 时间一致性对照成稿；"隔夜兑现"分解为核心发现；不做 ChatGPT 嵌入与 Llama-3.2 梯度 | 差异化点正式结果 |
-| F 模块 8 | README 报告、make 入口核对、dev 样本、备份、删卷 | 公开仓库与报告 |
-| G（以后）换源 | 新写 `news/sources/<src>.py`，`DATASET=<src> make downstream` | 对照实验 |
+| 训练与验证 | 2015 年起，逐年扩展 | 拟合 Ridge、选 λ |
+| 选择期 | 2020-01-01 至 2023-12-31 | 所有模型和规格都可以测，用来确定主规格 |
+| 确认期 | 2024-01-01 起 | 主规格冻结后只评估一次；约 5,500 个事件、11 个季度（估算） |
 
-实测修正预期：纯文本信号的日均 Rank IC 在 0.000–0.010，低于原先预期的 0.5–1%；嵌入含强情绪信息（对新闻当天收益 Rank IC 0.10–0.19），
-但反应在隔夜兑现（主口径分数对隔夜收益 t 3.4–3.9），到可交易的次日开盘几乎不剩；等权多空毛夏普 0.3–0.9、扣费后为负。报告以此为核心实证结果。
+样本末端按价格下载日截断：`drift_2_60` 需要公告后 61 个交易日的价格。
 
-## 7. 风险、常见坑与应对
+### 5.5 前视偏差红线（写入新的 `CLAUDE.md`，改动相关代码时逐条自查）
 
-最大的两类风险是数据层面的前视偏差和信号太弱导致无结论。前者靠分层对齐、时区校验和时间一致模型控制，后者靠提前的覆盖率统计、合理的预期和预留的降级方案应对。云端作业另有费用、持久化与可用性风险。
+- 事件日只由受理时间决定：美东 16:00 前且为交易日归当日，否则归下一交易日。不用价格反应反推更早的事件日。
+- 用 `acceptanceDateTime`，不用 `filingDate`；17:30 之后提交的申报，申报日会记到下一个工作日。
+- 建仓最早在 d0+1 收盘，漂移从 d0+2 起算。
+- 训练只用标签窗口在验证期开始之前结束的事件；跨年边界的事件剔除。
+- PCA、TF-IDF 词表、标准化只在训练期拟合；λ 只在验证年选；测试年只评估一次。
+- 文本解析只用该申报自身的内容，不引用之后的修订稿（8-K/A）。
+- 数值 SUE 的 EPS 取自之后提交的 10-Q，数值在新闻稿里已公开，但来源晚于公告；它只作对照，不进入可交易信号。
+- 组合回测的分组断点必须点时可得（见 C6）。
+- 主规格写入 `docs/prereg.md` 并提交之前，不得在确认期上计算任何文本信号对漂移的结果。
+- 嵌入缓存以 `doc_id` 为键，不以 (ticker, date) 为键。
+- 不覆盖、不删除卷上的 v1 目录。
 
-| 风险 / 坑 | 影响 | 应对 |
+### 5.6 卷上路径：v1 保持原样，v2 写新目录
+
+"暂不删除"同时意味着不覆盖。v1 的价格、Qlib、标签、市值如果在原地延长到 2026 年，v1 的结果就无法在卷上重现。
+
+| 用途 | v1 路径（不要碰） | v2 路径 |
 | --- | --- | --- |
-| FNSPID 时间戳精度混杂 | 9:00 ET 规则覆盖不全，第一天效应难检验 | 分层对齐；`time_precision` 入表；表 A 按精度子集分栏 |
-| FNSPID 时区标注不可信 | 盘后新闻被算进更早的特征日，IC 虚高 | 抽 100 条 URL 抓原页面校验；校验失败的来源降级为仅日期；规则写进 README |
-| CSV 列类型不一致、多行字段、俄语记录 | 解析失败或静默错位 | 全字符串读取再转换；正规 CSV 解析器；语言过滤；先用开发样本调通 |
-| 正文缺失集中在 Benzinga 行 | 原文与摘要两种文本样本偏小 | 标题用全集；原文与摘要只在正文可用子集上比较，并报告子集规模 |
-| LLM 预训练语料含测试期信息 | 嵌入"知道"未来，信号不可信 | ChronoBERT 用按年滚动版本；注明 LLaMA3-8B 知识截止 2023 年 3 月、覆盖测试期，按测试年拆分比较 |
-| 摘要引入原文以外的信息 | 摘要输入的结果虚高 | 模块 0 实测 10 条中 3 条加料；放量前改提示词并用 50 条做新旧对比；放量后抽查 100 条并报告比例 |
-| 幸存者偏差 | 回测收益高估 | 时点成分股；报告已退市股票的缺失比例 |
-| Yahoo 数据质量 | 拆股、异常跳变污染标签 | 异常收益过滤；对权重大的成分股抽查 |
-| 新闻覆盖稀疏 | 纯文本模型 IC 接近 0 | 先做覆盖率统计；若稀疏，缩短训练窗口（如 3 年训练 + 1 年验证）或把嵌入前向填充 3–5 日 |
-| 信号偏弱 | 结果不显著 | 预期 IC 只有 0.5%–1% 或更低；用多年测试期与 DM 检验，如实报告 |
-| PCA / 标准化泄漏 | 测试期指标虚高 | 所有拟合只用训练期；在代码里断言拟合时间段 |
-| 信号换手过高 | 扣费后收益为负 | 用 EWCT 控制换手；报告净夏普与成本敏感性 |
-| 过拟合调参 | 验证期好、测试期差 | 超参只在验证年上选，测试期只跑一次；多种子报告均值与标准差 |
-| Pod 停止后容器盘清空 | 环境、Claude Code 安装、缓存丢失 | 一切持久化到 `/workspace`：双 venv、HF 缓存、vLLM 编译缓存、`~/.claude` 符号链接；每次开机先跑 `bootstrap.sh` |
-| SSH 会话读不到模板环境变量与 `RUNPOD_*` 变量 | 路径、线程数、密钥缺失 | 由 `env.sh` 注入；需要 `RUNPOD_*` 时从 `/proc/1/environ` 读取 |
-| 库按宿主机 128 核开线程 | 严重超订、反而变慢 | `env.sh` 按 cgroup 配额设置 `NCPU` 与 `OMP_NUM_THREADS` 等；代码并行度取 `$NCPU` |
-| shell 启动时往标准输出打印内容 | SFTP、rsync、Desktop SSH 会话失效 | 激活 venv 前设 `VIRTUAL_ENV_DISABLE_PROMPT=1`；`ssh runpod true \| wc -c` 必须为 0 |
-| vLLM 的 FlashInfer 采样算子需要 JIT 编译（缺 nvcc） | 引擎初始化失败 | vLLM 脚本在 `import vllm` 之前设 `VLLM_USE_FLASHINFER_SAMPLER=0` |
-| 本地上行带宽慢 | Desktop SSH 会话首次部署要等很久，Desktop 更新后可能重来 | 部署结果在卷上可跨 Pod 复用；部署期间可以照常用 Mac 本地会话 + `ssh runpod` 工作 |
-| 网络存储卷顺序读带宽有限 | Ridge 阶段被 I/O 拖慢 | 按年把嵌入分片拷到 100GB 容器盘再计算 |
-| Claude 账户登录在 Desktop 断开后过期 | 由 Claude 会话维持的长任务中断 | 所有长任务用 `run_bg.sh` 后台运行、分片写入；Claude 只启动和看日志 |
-| 两个会话同时改代码 | 冲突或代码分叉 | 同一时间只在一边改；开工先 pull，告一段落就 commit 并 push；Terminate 前确认已 push |
-| 机房 L40S 缺货 | 无法开机 | 建卷时选同时有 L40S 与 RTX 6000 Ada 库存的机房；缺货时换 RTX 6000 Ada，其余不变 |
-| 云端费用超支 | 预算失控 | 先实测吞吐再放量；不需要数据的工作在 Mac 上做；余额提醒；空闲立即 Terminate Pod |
-| Meta 许可审批延迟 | 模块 3 无法开工 | 在模块 0 就提交申请 |
-| 新分析依赖全维数据 | 需要重算 | 模块 3 一次算完所有已知标签；卷保留到分析结束 |
-| Qlib 版本兼容 | 自定义 Handler 报错 | 固定 Qlib 版本；先用官方 Alpha158 YAML 跑通再改 |
-| 规模分组缺历史市值 | 大小盘结论口径不严 | 先用 SEC 历史流通股数估算市值；不行再用 20 日平均成交额代理并注明 |
-| 结果为负 | 担心没有可写的成果 | 负结果同样是研究发现：报告差距并分析原因（大盘股、数据覆盖、时间戳精度、文本质量、样本期） |
+| 文档与中间产物 | `/workspace/data/fnspid/` | `/workspace/data/edgar8k/` |
+| EDGAR 原始缓存 | 无 | `/workspace/data/raw/edgar/` |
+| 价格 CSV | `/workspace/data/prices` | `/workspace/data/prices_v2` |
+| Qlib 数据 | `/workspace/qlib_data/us_sp500` | `/workspace/qlib_data/us_sp500_v2` |
+| 标签 | `/workspace/data/labels/labels_sp500.parquet` | `/workspace/data/labels_v2/labels_events_sp500.parquet` |
+| 市值 | `/workspace/data/market_cap/` | `/workspace/data/market_cap_v2/` |
+| companyfacts 缓存 | `/workspace/data/raw/sec` | `/workspace/data/raw/sec_v2` |
+| 成分股表 | `/workspace/data/raw/universe` | `/workspace/data/raw/universe_v2` |
+| 历史价格包 | FNSPID 原始目录内（C0 定位） | 复制到 `/workspace/data/raw/price_archive/` |
+| LM 词典 | `/workspace/data/raw/lm/` | `/workspace/data/raw/lm_v2/` |
+| 开发样本 | `/workspace/data/dev_sample*` | `/workspace/data/dev_sample_edgar*` |
+| 小样本端到端测试 | 无 | `/workspace/data/edgar8k_e2e/` |
 
-## 8. 预期产出、验收标准与简历模板
+- 新分支的 `paths.yaml`、`Makefile`、`configs/`、`infra/` 和代码里都不出现 v1 路径，并有一个测试保证这一点。
+- 环境变量 `DATASET` 只接受以 `edgar` 开头的名字，不能用它指回 v1 目录。
+- v2 新增约 15–20 GB（估算，主要是 EDGAR 原始缓存）。卷是 250 GB。
+- v1 数据的删除留到全部工作结束后由用户决定。前提是 `/workspace/backup/` 的三个压缩包已拷到卷外并通过 SHA256 校验（卷上的三个包 2026-12-25 校验通过；v1 的 worklog 提到 Mac 的 `~/llm-news-alpha-backup/` 有一份，删除前要再核对），并且历史价格包已在独立目录里。
 
-项目完成的标志是：一个可复现的仓库（云端脚本 + 分析脚本 + make 入口）、两张主结果表、核心分析图表，以及至少一个明确的消融结论。
+## 6. 判定门（阈值已确认，不要调整）
 
-**产出清单**
+### 判定门 A：数据质量（E2 之后）
 
-- [ ] 数据实况表：FNSPID 来源 × 精度 × 正文可用率、各过滤步骤剔除条数、时区校验记录
-- [ ] 表 A：文本表示 {LM 词典, TF-IDF, MiniLM, FinBERT, ChronoBERT, LLaMA3-8B} × 文本类型 {标题, 原文, 摘要}，全维 Ridge，日均 IC、等权 / 市值加权五分位多空夏普、DM 检验；按全样本 / 有时刻 / 仅日期三栏
-- [ ] 表 B：{Alpha158, 新闻, 融合} × {Ridge, LightGBM, MLP} 的 IC、Rank IC、ICIR、年化超额、信息比率、最大回撤、换手，均值与标准差
-- [ ] 成本与换手表：EWCT 不同 ω 下的换手率、毛夏普与净夏普
-- [ ] 图 1：含成本的累计多空收益（不同 ω）与 0/5/10/20 bps 敏感性曲线
-- [ ] 图 2：规模分组的 IC 与多空收益
-- [ ] 表 / 图 3：建仓推迟 k 天（k = 1…5）的多空表现 + IC 衰减曲线（有时刻子集）
-- [ ] 图 4：时间一致模型对照（按年滚动 ChronoBERT vs LLaMA3-8B vs FinBERT / MiniLM，按测试年拆分）
-- [ ] 文本形式对比表（标题 / 原文 / 摘要）、否定词子样本表、新闻新鲜度对比表
-- [ ] 稳健性表：16:00 ET 截止、收盘到收盘成交、十分组、单篇聚合口径
-- [ ] README 研究报告与 `make` 入口
+- 事件数达到应有公司-季度数的 90% 以上（双重股权公司按一家算）；
+- 时间交叉核对的 200 份申报全部一致；
+- 在 [−1, +1] 三天里，绝对超额收益的峰值落在 d0 的比例不低于 65%（随机为 33%）；
+- 97% 以上的事件有不少于 500 字符的叙述正文和标题。
 
-**验收标准**
+任一条不过，先查原因并修复，不进入 E4。
 
-| 项目 | 标准 |
+另外报告一项不设阈值的数字：选择期和确认期各有多少比例的事件有完整价格，缺价格的公司列名单。
+
+### 判定门 B：信号（E5、E6）
+
+- **B1，选择期，全部候选**：
+  - 至少两个嵌入模型在控制 `car01` 后对漂移的 Fama–MacBeth 系数为正；
+  - 主规格的 t 值不低于 2。
+  - 不满足则判定门 B 不通过，并且不动用确认期，把它留给之后的新想法。
+  - 口径：系数来自只控制 `car01` 的回归，加 SUE 的结果另列、不参与判定；t 值用滞后 1 期的 Newey–West；"至少两个嵌入模型"看主规格所用的漂移窗口，嵌入模型指 FinBERT、MiniLM、ChronoBERT、LLaMA3 四个，LLaMA3 以 PCA-256 版本为准。
+- **B2，确认期，只看主规格**：
+  - 系数为正；
+  - 带季度固定效应、按事件日聚类的混合回归 t 值不低于 1.65（单侧 5%）；
+  - 五分位高低组的漂移价差不低于 0.5 个百分点。
+  - 口径：回归只控制 `car01`；五分位断点用上一日历季度全部事件的分位数。
+
+确认期只有约 11 个季度，按季度的 Fama–MacBeth 功效太低，所以 B2 用事件层面的混合回归。
+
+| 结果 | 去向 |
 | --- | --- |
-| 无前视偏差 | 分层对齐规则与时区校验记录有文档；仅日期记录按 23:59 处理；PCA 只用 2015–2018 拟合；标准化与 λ 只用各窗口的训练期与验证期；测试期只评估一次 |
-| 可复现 | 新的 Pod 按 README 从模板部署、跑 `bootstrap.sh` 后，能从卷上的中间产物在一天内重跑出主结果表；云端脚本能从原始数据重跑出中间产物 |
-| 有对照 | 文本因子与 Alpha158 的相关性有数字；融合相对基线的提升有均值与标准差 |
-| 有稳健性 | 成本与换手、多种子、两种标签口径（开盘到开盘、收盘到收盘）、两种截止口径（9:00、16:00）、两种精度子集 |
-| 有诚实的结论 | 明确写出信号在何处失效，以及与原文结果差距的来源 |
+| B1、B2 都通过 | E7 组合回测 |
+| B2 符号为正但不显著 | 记为"未定"；由用户决定是否扩大样本（9.1 节的 6e、6f）后重新确认 |
+| B1 不通过或 B2 为负，但文本意外能解释 `car01`，且漂移只在较小市值组出现 | 由用户决定是否投入价格数据扩大股票池（6e） |
+| 各处都平 | 写零结果报告；由用户决定是否做 6d 或转向 10-K/10-Q 文本变化 |
 
-**简历条目模板（按实际结果替换 X）**
+### 判定门 C：组合（E7 之后）
+
+持有期 H 为 20 或 60 的等权组合在 2020–2026 年扣 10 bps 后夏普高于 0.5，2024–2026 年为正，并且对 `car01` 组合的 alpha 的 t 值高于 2。通过才考虑 Qlib 融合与模拟盘（9.2 节）。
+
+## 7. 第一部分：代码阶段（C0–C7）
+
+**这一阶段允许做的**：改代码、写测试、跑单元测试；从 EDGAR 抓取少量申报做测试夹具和开发样本（合计不超过约 300 份）；用 `--tickers`、`--limit` 这类参数做几分钟内的试跑，输出到 `/tmp` 或 `edgar8k_e2e`。
+
+**这一阶段不做的**：全量下载价格或申报；全量嵌入；任何正式的评估或回测；读写 v1 目录（C0 的只读盘点除外）。
+
+每个步骤结束：测试通过，提交并推送，worklog 记一条。步骤之间入口脚本可以暂时不可用，但每次提交都要保证 `import` 成功、`make test` 通过、`make help` 里没有失效的目标。
+
+### C0：开工盘点与建分支
+
+1. 仓库状态：`cd /workspace/repo && git fetch --all --tags && git status && git log -1 --oneline`。预期在 `main`、工作区干净、提交为 `dbef1f2`。不符就停下汇报。
+2. 环境：`make check-env`；在 `main` 上跑一次 `make test` 记下基线（v1 记录是 55 个测试通过）。
+3. 卷的只读盘点，结果写进 worklog：
+   - v1 目录是否存在及体积（`du -sh` 只到一两层，目录大时用 `run_bg.sh`）；
+   - 历史价格包的位置；
+   - `hf_cache` 里有哪些模型；
+   - 卷的已用量（`df` 显示的是整个集群，以 RunPod 控制台为准，请用户看一眼）。
+4. 核对第 1 节表里其余几项：`SEC_USER_AGENT`、ChronoBERT 各年度版本、FinBERT 语料截止年份。
+5. 盘点结果的处理：
+
+   | 情况 | 处理 |
+   | --- | --- |
+   | v1 数据、价格包、模型权重都在 | 继续 |
+   | 卷是空的或 v1 数据不在 | 停下汇报。E1 需要改成从头下载价格，价格包要从 Hugging Face 的 FNSPID 数据集重新取，模型权重要重新下载 |
+   | 只缺个别模型权重 | 继续，记入 E4 的准备事项 |
+
+6. 建标签和分支：
+
+   ```bash
+   git checkout main && git pull
+   git tag -a v1-fnspid -m "v1: FNSPID 新闻复现的最终状态" && git push origin v1-fnspid
+   git checkout -b edgar-pead && git push -u origin edgar-pead
+   git ls-remote --heads --tags origin    # 核对
+   ```
+
+7. 把本文件提交为 `docs/plan.md`。
+
+- 验收：远端有标签和分支；worklog 里有盘点记录；`main` 未改动。
+
+### C1：清理、改名、配置
+
+按附录 A 的清单做。建议顺序：
+
+1. 删除 FNSPID 专用和 v1 专用的模块、脚本、测试、结果。
+2. `git mv news filings`，修正所有 import。
+3. 重写 `filings/schema.py`：`DOCS`、`EVENTS`、`PRED` 三张表（5.2 节），保留 `check_schema`。
+4. `filings/align.py` 精简到 16:00 规则、`to_et`、`next_trading_days`。
+5. `paths.yaml` 与 `common/__init__.py`：`dataset: edgar8k`，全部换成 5.6 节的 v2 路径，新增 `raw.price_archive`、`raw.edgar`。
+6. `data/fill_prices_fnspid.py` 改名为 `data/fill_prices_archive.py`，测试同步改名：
+   - 价格包路径读 `raw.price_archive`；
+   - 成分股全集文件名和日期范围读配置；
+   - 数据来源在文档字符串和 `_meta/sources.json` 里照实写明是 FNSPID 附带的历史价格包；
+   - 价格包止于 2023-12-28，2024–2026 年退市而 yfinance 拿不到的股票单独列入缺口名单。
+7. `Makefile` 删除 FNSPID 与 v1 的目标，以及所有写死 v1 路径或依赖待重写模块的目标（含 `universe`、`prices`、`qlib-dump`、`labels`、`backup` 等）。新目标在对应步骤里加，不提前占位。
+   - `infra/make_dev_sample.py`、`infra/backup.sh`、`models/run_downstream.sh` 在重写之前直接退出，防止误删或误读 v1 数据。
+8. `CLAUDE.md`：项目描述、前视偏差红线（5.5 节）、接口文件（5.2 节）三节重写；环境、资源约束、规则 1–6 保留，规则 1 里的 `news_id` 改成 `doc_id`，规则 3 允许提交 `tests/fixtures/edgar/`。
+9. `README.md` 换成分支说明：这是 v2 开发分支，v1 的研究报告见标签 `v1-fnspid`。
+10. `docs/worklog.md` 新开，第一条说明 v1 的记录在标签里。
+
+将在后续步骤重写的模块（`labels`、`aggregate`、`ridge_suffstats`、`embed`、`bow_baseline`、`pca_export`、`longshort`、`dm_test`），这一步只做保持 import 和测试通过所必需的机械改动，不要改一半。
+
+- 验收：
+  - `grep -ri fnspid` 在分支上只剩这些：`data/fill_prices_archive.py` 及其测试里对数据来源的说明；指向标签 `v1-fnspid` 的文字（README、`CLAUDE.md`、worklog）；检查 v1 路径的测试；`docs/plan.md`；`infra/make_dev_sample.py`（C3 重写）；`results/prices/` 的旧报告（E1 重新生成）；
+  - `make test` 通过；`make help` 里没有失效目标；`import filings, text, models, analysis, data` 成功；
+  - 新增测试：`paths.yaml`、`Makefile`、`configs/`、`infra/` 和代码里没有任何 v1 目录；测试不读 v1 的 `dev_sample`；
+  - `main`、标签和卷上的 v1 目录未被改动。
+- 清理单独成一组提交，不与新功能混在一起。
+
+### C2：数据底座的代码
+
+1. `data/build_universe.py`：
+   - 从同一来源（`data/universe_src/SOURCE.md` 记录的仓库）补 2024–2026 年的文件，重新固定一个覆盖到 2026 年底的提交，更新 `SOURCE.md`；
+   - `START/END` 改为 2015–2026 并可配置；输出文件名去掉年份后缀。
+2. `data/download_prices.py`：`END` 改为下载日；增加"整段重下在市股票"的选项，保证复权基准一致；输出到 `prices_v2`。
+3. `data/market_cap.py`：路径改为 v2；companyfacts 缓存目录改为 `sec_v2`；SEC 请求改用 C3 的共享客户端（先留接口，C3 完成后接上）。
+4. `data/cik_map.py` 与 `data/cik_overrides.yaml`：
+   - 映射顺序：SEC 现用代码表 → `data/ticker_aliases.yaml` → 手工维护的 `cik_overrides.yaml`；
+   - 每条手工映射记录 ticker、CIK、公司名、依据、日期；
+   - 校验函数：该 CIK 的申报日期覆盖成分股区间，公司名称相符；
+   - 输出覆盖率报告，列出未映射名单；
+   - 代表股票的清单（第 4 节第 7 项）写成配置，并检查没有遗漏其他同一 CIK 同时在池的股票。
+   - 背景：v1 的 716 只成分股里 631 只有价格、555 只有 CIK，约 76 只有价格却没有 CIK，多为退市或改名的公司。实际的手工查找放在 E1。
+5. `configs/baseline_alpha158.yaml`：数据目录改为 v2，测试期延到 2026 年。
+6. `Makefile` 加 `universe`、`prices`、`prices-fill`、`qlib-dump`、`market-cap`、`cik-map`、`qlib-baseline`。
+
+- 测试：成分股连续性测试延到 2026；CIK 映射（别名、覆盖、冲突、校验）；价格补缺模块改名后的原有测试；价格下载的整理函数。
+- 试跑：`--tickers AAPL,BRK.B,SPY --out /tmp/...` 这种小范围。
+
+### C3：EDGAR 接入的代码
+
+接口细节见附录 C。
+
+1. `filings/edgar_client.py`：User-Agent 从 `SEC_USER_AGENT` 读取，缺失时报错并说明格式，不设默认值；不超过每秒 8 次请求；原始响应落盘缓存到 `raw.edgar`；失败重试带退避；断点续跑。
+2. 索引：读 `submissions.zip`（不解压到卷上，直接从压缩包读），筛出映射内的 CIK，取 2015 年至今、`items` 含 2.02 的 8-K，写 `filings_index.parquet`（accession、form、items、受理时间 UTC、filing_date、report_date）。
+3. 下载：每份申报取目录的 `index.json` 和 EX-99 类附件，只要 HTML。
+4. 附件选择：优先 EX-99.1，其次 EX-99、EX-99.01；同一申报有多个 EX-99 时取序号最小的为主文档，其余保留并标记。同一申报内同类型附件重复时，`doc_id` 末尾加序号。
+5. `filings/parse_exhibit.py`：
+   - 提取标题；
+   - 去掉以数字为主的表格，保留排版用的表格；
+   - 按小标题切掉前瞻性声明与公司简介；
+   - 输出叙述正文、正文字符数、被去掉的表格字符数。
+   - HTML 解析库是新依赖，按 `CLAUDE.md` 的规则加入并锁版本，同时加到 `requirements-dev.txt`（venv-main 里已有 lxml 和 beautifulsoup4，但只是间接依赖，没有声明）。
+6. `filings/sources/edgar8k.py`：把 2–5 串起来产出 `docs.parquet`。
+7. `filings/events.py`：
+   - 事件日规则（5.5 节）；盘前 / 盘中 / 盘后分类；
+   - 同一公司 3 个交易日内的多份 2.02 合并取最早；
+   - 8-K/A 只标记，不入主样本；
+   - 用 companyfacts 的财期把事件对到财季；同一财季多份时区分业绩预告与正式稿。先实现一个可配置的基线规则，在开发样本上抽查后定稿。这条规则必须在看任何收益之前定下来。
+   - `in_sp500` 按 `day0` 判断。
+8. `filings/validate_timestamps.py`：
+   - 抽 200 份申报（按年份和冬夏令时分层），比较 JSON 的 UTC 受理时间与申报索引页的美东时间，差值必须恰好等于时区偏移；
+   - 事件日校验：[−1, +1] 三天里绝对超额收益和成交量的峰值落在 d0 的比例；峰值系统性落在 −1 的公司标记 `late_filing`。
+9. 接入报告生成器，写 `results/edgar/ingest_report.md`：过滤漏斗、按年覆盖率（事件数 ÷ 成分股公司-季度数）、有价格的事件占比与缺价格名单（注明幸存者偏差）、时刻分布、解析质量、校验结果。
+10. 夹具与开发样本：
+    - 挑 8–10 份真实申报提交到 `tests/fixtures/edgar/`，覆盖多附件、表格密集、盘前、盘后、修订稿、只有 PDF 这些情形。EDGAR 的公开申报内容可以自由再利用。
+    - 另取一份分层的开发样本（不超过约 300 份）写到 `dev_sample_edgar`，用来打磨解析规则。`infra/make_dev_sample.py` 改为产出它。
+11. `Makefile` 加 `edgar-index`、`edgar-download`、`edgar-parse`、`events`、`ts-check`、`ingest-report`。
+
+- 测试：解析（标题、数字表格剔除、前瞻性声明切除、空正文）；附件选择（EX-99.1 缺失、多个 EX-99、只有 PDF）；事件日（15:59 与 16:00 的边界、盘前、周末、节假日、冬夏令时切换日）；事件合并（3 日内多份、8-K/A、预告与正式稿）；客户端的限速与缓存（用假的传输层，不联网）。
+
+### C4：标签与事件研究的代码
+
+1. `models/labels.py` 按 5.3 节重写：对所有股票-日算出各标签，原始值与减 SPY 后的值都保留；输出到 v2 的标签路径；沿用"输出已存在就拒绝运行"。
+2. `data/sue.py`：时间序列 SUE。
+   - 用 companyfacts 的稀释 EPS，缺失时退到基本 EPS；
+   - 每个财期取最早申报的值，尽量接近当时公布的数字；
+   - 第四季度用全年减前三季得到；
+   - SUE = 同比 EPS 变化 ÷ 过去 8 期同比变化的标准差；
+   - 拆股用已有的拆股事件表处理；缺失不强行补。
+3. `analysis/event_study.py`：
+   - 按信号分五组，断点用上一日历季度全部事件的分位数，画 −5 到 +60 日的累计超额收益路径；季度内分组作为稳健性；
+   - 按季度的 Fama–MacBeth 回归，t 值用仓库已有的 `nw_tstat`，滞后显式传 1；
+   - 带季度固定效应、按事件日聚类的混合回归（`statsmodels` 已在 `requirements-main.txt`，还要加到 `requirements-dev.txt`）；按月聚类作为稳健性；
+   - 信号在季度内转成分位排名后进回归；另加一行稳健性：用上一季度的均值和标准差做标准化；
+   - 拆分：按年份、按盘前 / 盘后、按 S&P 500 内市值三分位；
+   - `--period selection|confirmation|full`：文本信号默认且只能用 `selection`；`confirmation` 需要通过确认期锁（C5）；`full` 只对不含文本的基线信号开放。
+4. `Makefile` 加 `labels`、`sue`、`baselines`。
+
+- 测试：标签在手写价格序列上逐个核对窗口端点；SUE 的季度推导和拆股；事件研究在合成数据上能还原已知系数；`--period` 的三种限制。
+
+### C5：文本意外的代码
+
+1. `text/embed.py`：
+   - 键改为 `doc_id`，输入读 `docs.parquet`；
+   - 文本类型改为 `head`（标题 + 换行 + 叙述正文，截到 512 token；MiniLM 为 256）和 `full`（完整叙述正文分块取均值，本轮只实现不必运行）；删除 `title`、`summary`；
+   - ChronoBERT 按年滚动：测试年 Y 用知识截止 (Y−1) 年底的版本，嵌入 2015 至 Y 年的全部文档；测试年 2026 沿用 20241231 版。把这个对应关系写成一个函数并加测试。
+2. `text/bow_baseline.py`：键和文本类型同步；TF-IDF 的词表与 idf 只在 2015–2018 年的文本上拟合。
+3. `models/aggregate.py`：事件的嵌入取其主文档的嵌入；输出按年分片，`datetime` 为 `day0`；去掉 `--cutoff`。
+4. `models/ridge_suffstats.py`（求解器 `suffstats`、`ridge_path` 不动）：
+   - 训练目标 `car01`，另出 `car_m1_p1` 作稳健性；目标缺失的行按目标各自剔除，不要沿用 v1 把缺失标签置 0 的做法；
+   - 扩展窗口：测试年 Y 用 2015 至 Y−2 年训练、Y−1 年验证，测试年 2020–2026；
+   - 剔除标签窗口跨过年份边界的训练和验证事件；
+   - 选 λ 的 IC 改为按月分组，事件太少的月份跳过；
+   - 固定相对 λ（v1 用的是 10）的结果总是同时产出；
+   - 输出 `pred_dir/<model>__<text_type>.parquet` 与 `results/edgar/ridge/<key>.json`。
+5. `models/pca_export.py`：LLaMA3 用 2015–2018 年事件拟合的 PCA-256；全维作敏感性。768 维以内的模型用全维。
+6. 选择期评估与预注册工具（放在 `analysis/` 下）：
+   - 候选：模型 {FinBERT、MiniLM、ChronoBERT、LLaMA3 PCA-256、LLaMA3 全维、TF-IDF、LM 词典} × 漂移窗口 {20、60}；所有候选都用验证年选的 λ，固定 λ 只作敏感性，不算候选；
+   - 每个候选在选择期算四样：对已实现 `car01` 的解释力（链路检查，应明显为正）；单独对漂移；控制 `car01` 后对漂移（判定用，另列加控 SUE 的结果作参考）；对 `pre_20_2` 的安慰剂检验；
+   - 主规格选择规则写成代码：默认是 FinBERT、`head`、`drift_2_60`、控制 `car01`；只有另一个候选在选择期控制 `car01` 后的 Fama–MacBeth t 值比默认高出 0.5 以上才替换，漂移窗口同理；
+   - 生成 `docs/prereg.md` 草稿（附录 D 的模板）；
+   - 确认期锁：`docs/prereg.md` 不存在、未提交或工作区有改动时，确认期入口拒绝运行；运行时把 `docs/prereg.md` 的提交哈希写进输出，并在它的"确认期动用记录"追加一行。追加之后文件处于未提交状态，锁会拒绝下一次运行，所以每次动用后先提交记录，再做下一次。
+7. `Makefile` 加 `embed-all`、`bow`、`aggregate`、`ridge-all`、`selection`、`confirm`。
+
+- 测试：窗口划分不重叠、跨边界事件被剔除；按月分组选 λ；ChronoBERT 版本对应；主规格选择规则（默认保留、达到阈值才替换）；确认期锁（无文件、未提交、有改动三种情况都拒绝）。
+
+### C6：组合回测的代码
+
+1. `analysis/longshort.py` 保留 `quintile_weights`、`ewct`、`portfolio_series`、`summarize`，删除 v1 的报表函数，新增事件持有：
+   - 每天的可持有集合是 d0+2 到 d0+H 之间的事件，H 取 5、20、60；
+   - **分组断点必须点时可得**：用上一个日历季度全部事件的文本意外分位数做断点；稳健性用当日可持有集合内的排名。计划 v2.1 原文写的是"同一季度内排名"，那样早公告的公司会用到晚公告公司的信息，回测里不能这样做；
+   - 做多最高组、做空最低组；等权与市值加权；
+   - 收益按收盘到收盘的日收益结算，在 d0+1 收盘建仓。
+2. 成本：每 100% 换手 10 bps，另报 0、5、20 bps；报告换手、毛夏普、净夏普、分年表现、最大回撤；选择期与确认期分开列。
+3. 对照组合：按 `car01` 排序、按 SUE 排序的同构组合；文本组合对它们和市场的回归 alpha。
+4. 稳健性运行器：剔除 `late_filing`；盘前与盘后分开；市值三分位；目标换成 `car_m1_p1`；固定 λ；ChronoBERT 对 LLaMA3；季度内打乱文本意外的安慰剂。
+5. 回测入口同样受确认期锁约束。
+6. `Makefile` 加 `backtest`、`robustness`。
+
+- 测试：建仓滞后两天、持有 H 天后退出；断点只用上一季度的数据；换手与成本的计算；对照组合与主组合同构。
+
+### C7：编排、小样本端到端与代码阶段验收
+
+1. `models/run_downstream.sh` 重写为新流水线的编排脚本；每个实验步骤（第 8 节的 E1–E7）对应一个或一组 `make` 目标，长任务走 `run_bg.sh`。
+2. `make e2e-small`：20 只股票、2 年，数据集名 `edgar8k_e2e`，从索引到事件研究和回测全流程，10 分钟内跑完，嵌入用 MiniLM 即可。它验证的是链路，不是结果，产出不进 `results/`。
+3. 重跑一致性：同一缓存上两次运行产出逐字节相同的 `docs.parquet` 与 `events.parquet`。
+4. 泄漏检查做成断言：任何事件的特征只来自受理时间不晚于其事件日 16:00 的文档。
+5. `infra/backup.sh` 的备份清单改为 v2 产物。
+6. 更新 `README.md` 的复现命令序列。
+
+- 代码阶段的验收：
+  - `make test` 全部通过；
+  - `make e2e-small` 通过，重跑一致；
+  - `make help` 的目标与第 8 节的步骤一一对应；
+  - worklog 写明各模块的状态和已知问题。
+- **停下来向用户汇报，得到确认后再进入实验阶段。**
+
+## 8. 第二部分：实验阶段（E0–E8）
+
+### 8.1 总览与规则
+
+| 步骤 | 内容 | GPU | 时长（估算） | 结束时 |
+| --- | --- | --- | --- | --- |
+| E0 | 实验前检查与运行清单 | 否 | 10 分钟 | 继续 |
+| E1 | 数据底座：成分股、价格、Qlib、市值、CIK、Alpha158 基线 | 否 | 2–4 小时 | 汇报覆盖率与手工映射清单，继续 |
+| E2 | EDGAR 全量接入、事件表、时间戳校验 | 否 | 3–4 小时 | **判定门 A，停下** |
+| E3 | 标签、SUE、无文本基线 | 否 | 1 小时以内 | 汇报基线结果，继续 |
+| E4 | 全部嵌入 | **是** | 1–3 小时 | 继续 |
+| E5 | 词袋基线、聚合、Ridge、选择期评估 | 否 | 约 1 小时 | **判定门 B1 与主规格冻结，停下** |
+| E6 | 确认期评估 | 否 | 几分钟 | **判定门 B2，停下** |
+| E7 | 组合回测与稳健性 | 否 | 1–2 小时 | **判定门 C，停下** |
+| E8 | 收尾 | 否 | 30 分钟 | 结束汇报 |
+
+- GPU 只在 E4 使用。E4 必须排在判定门 A 之后：解析规则如果在 E2 被修改，文档会变，之前的嵌入就作废了。
+- 每一步开始前确认工作区干净并记录提交哈希；产出的元数据里写入提交哈希和随机种子。
+- 每一步的小表格与图进 `results/edgar/` 并提交；大文件留在卷上。
+- **回退规则**：实验中发现代码问题，回到代码修复并补一个能复现该问题的测试，提交后从受影响的最早一步重跑，worklog 里写明重跑了哪些步骤和原因。在看到结果之后改动评估代码要格外谨慎：只修错误，不改口径；拿不准就停下来问。
+- 已经存在的 v2 产物不要直接覆盖。脚本应当拒绝或断点续跑；确实需要重建时先问用户。
+
+### E0：实验前检查
+
+- 在 `edgar-pead` 上，工作区干净，`make test` 通过，`make check-env` 正常。
+- 卷的剩余空间足够（新增约 15–20 GB，估算）。
+- 写 `results/edgar/run_manifest.json`：提交哈希、开始时间、依赖版本、各模型的版本号。
+
+### E1：数据底座（不需要 GPU）
+
+1. 把历史价格包复制到 `/workspace/data/raw/price_archive/`，把 LM 词典复制到 `/workspace/data/raw/lm_v2/`。
+2. `make universe`：生成 2015–2026 的时点成分股与 Qlib 的 instruments 文件。
+3. 价格：
+   - 把 v1 的价格 CSV 复制到 `prices_v2` 作为起点（v1 目录只读）；
+   - `make prices`：在市股票整段重下；
+   - `make prices-fill`：yfinance 拿不到的用历史价格包补。
+4. `make qlib-dump`：重建 Qlib 数据与交易日历，含 SPY。
+5. `make market-cap`：companyfacts 重新拉取到 `sec_v2`，重算市值。
+6. `make cik-map`：生成映射与覆盖率报告；对未映射且有价格的成分股逐个查 EDGAR 补进 `cik_overrides.yaml`，每条通过校验函数。
+7. `make qlib-baseline`：Alpha158 + LightGBM 基线在延长后的样本上重跑并冻结。
+
+- 验收：
+  - 2015–2026 的价格与市值覆盖率报告，含 2024–2026 年退市股票的缺口名单；
+  - 有价格的成分股区间 98% 以上有 CIK，未映射的列名单；
+  - 基线在 2020–2023 年的 IC 与 v1 的差异有记录（价格重新下载后复权基准不同，小差异是正常的）。
+- 汇报：覆盖率数字、新增的手工映射清单（请用户过目，不阻塞后续步骤）。
+
+### E2：EDGAR 全量接入（不需要 GPU）
+
+1. `make edgar-index`：下载 `submissions.zip`，生成申报索引。
+2. `make edgar-download`：约 2.4 万份申报、5 万次请求、2 小时左右（估算），后台运行。
+3. `make edgar-parse`：生成 `docs.parquet`。
+4. 抽 100 份解析结果人工核对（标题是否正确、正文是否混入表格、前瞻性声明是否切掉），问题比例写进报告。
+5. `make events`：生成 `events.parquet`。业绩预告与正式稿的区分规则在这一步定稿并提交，之后不再改。
+6. `make ts-check`：两项时间戳校验。
+7. `make ingest-report`。
+
+- **判定门 A**（第 6 节）。把四项指标和接入报告交给用户，停下。
+- 不通过时：定位原因（映射缺口、附件选择、解析、时区），按回退规则修复后重跑，再次汇报。
+
+### E3：标签与无文本基线（不需要 GPU）
+
+1. `make labels`、`make sue`。
+2. `make baselines`：`car01`、SUE、公告前收益三个信号的事件研究，全样本（这些信号不涉及模型选择，可以包含确认期）。
+3. 拆分：按年份、按盘前 / 盘后、按市值三分位。
+
+- 产出：基线表与累计超额收益路径图，进 `results/edgar/baselines/`。
+- 这一步不设通过门槛。它回答"S&P 500 内，公告窗口收益或 SUE 之后还有没有漂移"，并决定 E5 的对照组。
+- 汇报基线结果后继续。
+
+### E4：全部嵌入（需要 GPU，集中一次跑完）
+
+1. 准备：确认各模型权重在 `hf_cache`，缺的先下载（已知缺 ChronoBERT 20231231、20241231）；用 1,000 篇试跑一次，记录吞吐和显存。
+2. `make embed-all`，后台运行，顺序是由小到大：
+   - MiniLM、FinBERT；
+   - ChronoBERT 六个年度版本（20191231 至 20241231），每个版本嵌入 2015 年至其对应测试年的文档；
+   - LLaMA3-8B。
+   - 文本类型都是 `head`。
+3. 时长估算：约 2.4 万篇、每篇前 512 token，LLaMA3 按每秒约 6,500 token 计算不到 1 小时，其余模型更快。
+4. 检查：每个模型的嵌入条数等于文档数；分片的 `_meta.json` 记录模型提交号；抽几篇看最近邻是否语义相近。
+
+- 可选：GPU 空闲时顺带产出 `full` 文本类型的嵌入（LLaMA3 约 3 小时，估算）。只产出不评估，评估属于后续的 6c。默认不做，除非用户要求。
+- 嵌入不涉及收益，这一步没有停止点。
+
+### E5：Ridge 与选择期评估（不需要 GPU）
+
+1. `make bow`、`make aggregate`、`make ridge-all`：全部模型的样本外文本意外，验证选 λ 与固定 λ 两套。
+2. `make selection`：在选择期（2020–2023）评估全部候选，产出候选结果表，按写定的规则给出主规格，生成 `docs/prereg.md` 草稿。
+3. 自查：
+   - 文本意外对已实现 `car01` 的解释力是否明显为正。不为正说明链路有问题（对齐、键、聚合），先查错；
+   - 对 `pre_20_2` 的安慰剂检验是否接近零。明显不为零说明有泄漏，先查错；
+   - 确认期的数据没有被任何评估读到。
+
+- **判定门 B1 与主规格冻结**。向用户汇报：候选结果表、B1 两项指标、按规则选出的主规格及其与默认规格的差距、链路检查与安慰剂结果。停下。
+- 用户确认后：提交 `docs/prereg.md`，记录冻结的提交哈希。B1 不通过时不提交预注册、不进入 E6，按第 6 节的去向表等用户决定。
+
+### E6：确认期评估（不需要 GPU）
+
+1. `make confirm`：只对主规格在确认期评估一次，输出带预注册的提交哈希。
+2. 主规格评估完成后，再对其余候选在确认期出一张次要结果表，明确标注为次要结果，不影响判定。
+3. 确认期每动用一次都在 `docs/prereg.md` 追加记录并提交，提交后才能做下一次。
+
+- **判定门 B2**。汇报三项指标、选择期与确认期并列的主结果表、次要结果表。停下。
+
+### E7：组合回测与稳健性（不需要 GPU，判定门 B 通过后做）
+
+1. `make backtest`：持有期 5、20、60，等权与市值加权，四档成本，选择期与确认期分列。
+2. 对照组合与 alpha 回归。
+3. `make robustness`：C6 列出的全部稳健性项。
+4. 泄漏检查：季度内打乱标签后结果回到零附近。
+
+- **判定门 C**。汇报组合表、对照、稳健性、安慰剂。停下。
+
+### E8：收尾
+
+- `results/edgar/summary.md`：一页汇总，按"数据实况 → 校验 → 基线 → 选择期 → 确认期 → 组合 → 稳健性 → 结论与局限"排列，每个数字注明来源文件。
+- 核对第 13 节的产出清单，没完成的写明原因。
+- `make backup`（只打包 v2 的小产物）。
+- worklog 写总结条目；确认 `git status` 干净并已推送。
+- 结束汇报。之后做什么由用户决定，见第 9 节。
+
+## 9. 之后的阶段（本轮不做，等用户决定）
+
+### 9.1 扩展探索（计划的阶段 6）
+
+- 6a 结构化问答特征：30–50 个针对财报的问题（业绩指引上调或下调、利润率方向、一次性项目、回购与分红等），用 LLaMA3-8B-Instruct 经 vLLM 取各选项的概率。问题库在看任何收益之前定稿并提交。论文的财报问题库是 100 题、20 个模块。vLLM 的引擎加载代码可以从标签 `v1-fnspid` 的 `text/summarize_vllm.py` 取回。
+- 6b 变化量：本季新闻稿的嵌入减同一公司上一季的嵌入。
+- 6c 长文本：对完整叙述正文分块取均值（`full` 文本类型）。
+- 6d 非财报 8-K：同一套抓取与解析，换数据集名。
+- 6e 扩大股票池：需要含退市股的价格源，可能要付费，价格未核实。
+- 6f 样本前延到 2010 年：取决于早年价格的可得性。
+
+新特征同样先在选择期比较，再按预注册的规则动用确认期，每次动用都记录。
+
+### 9.2 Qlib 融合与模拟盘准备（计划的阶段 7，判定门 C 通过后）
+
+1. `qlib_ext/dump_news_features.py` 改为写入"最近一次文本意外、距公告的交易日数、`car01`"，前向填充到下一次公告；Handler 增加多日标签；重跑 {Alpha158、文本、融合} 的增量检验。
+2. 每日增量：按 CIK 拉取当日新增的 2.02 申报，走同一套解析、嵌入、打分；所有抓取结果只追加并记录抓取时间。
+3. 模拟盘：至少覆盖一个完整财报季；每日记录信号、目标持仓、成交假设，与回测逐日对账。不做实盘下单。新增的季度同时是确认期之外的全新样本。
+
+### 9.3 报告、合并与数据清理（计划的阶段 8）
+
+- README 写成 v2 研究报告。
+- 决定 `edgar-pead` 是否合并回 `main` 或改为默认分支。
+- 再议卷上 v1 数据的删除，前提见 5.6 节。
+
+## 10. 测试方案
+
+**单元测试（不依赖 `/workspace`，用 `tests/fixtures/edgar/` 的真实申报或手写小例子）**
+
+- 解析：标题提取、数字表格剔除、前瞻性声明切除、空正文的处理。
+- 附件选择：EX-99.1 缺失、多个 EX-99、只有 PDF。
+- 事件日：15:59 与 16:00 的边界、盘前、周末、节假日、冬夏令时切换日。
+- 事件合并：3 日内多份申报、8-K/A、业绩预告与正式稿。
+- 标签：在手写价格序列上逐个核对窗口端点。
+- 窗口划分：训练、验证、测试不重叠；跨边界事件被剔除。
+- 确认期锁：没有 `docs/prereg.md`、未提交或有改动时，确认期入口拒绝运行。
+- 主规格选择规则：默认保留、达到阈值才替换。
+- 事件持有：建仓滞后两天、持有 H 天后退出、断点只用上一季度的数据。
+- 路径：`paths.yaml`、`Makefile`、`configs/`、`infra/` 和代码里没有任何 v1 目录。
+- 保留并更新：对齐、过滤、聚合、Ridge 充分统计量、多空基础函数、市值、成分股、价格补缺、嵌入分批的现有测试。
+
+**集成测试（Pod）**
+
+- `make e2e-small`：20 只股票、2 年，全流程 10 分钟内跑完。
+- 重跑一致性：同一缓存上两次运行产出逐字节相同的 `docs.parquet` 与 `events.parquet`。
+
+**泄漏检查（写成断言或报告项）**
+
+- 任何事件的特征只来自受理时间不晚于其事件日 16:00 的文档。
+- 文本意外对公告前收益的安慰剂检验。
+- 季度内打乱标签后，样本外结果回到零附近。
+
+## 11. 风险与应对
+
+| 风险 | 影响 | 应对 |
+| --- | --- | --- |
+| S&P 500 内没有漂移 | 判定门 B 不通过 | E3 先看基线；按第 6 节的去向表由用户决定 |
+| 确认期样本少 | 真实效应也可能不显著 | 设"未定"一档；用事件层面的混合回归；之后的新季度继续累积 |
+| 在选择期挑出偶然最好的规格 | 确认期落空 | 替换默认规格要高出 0.5 个 t 值；确认期只评估一次并记录次数 |
+| 8-K 晚于新闻稿提交 | 事件日错后，训练目标被稀释 | 事件日校验；`late_filing` 标记；`car_m1_p1` 稳健性 |
+| 退市公司缺 CIK 或价格 | 事件样本偏向幸存者 | 手工映射并校验；报告未覆盖名单与占比；2024–2026 年的缺口单列 |
+| 新闻稿格式不统一 | 解析错误，正文混入表格 | 夹具测试；解析质量指标进报告；抽 100 份人工核对 |
+| 样本少、维度高 | 过拟合，选 λ 不稳 | 小模型与 PCA 为主；固定 λ 对照；扩展窗口 |
+| LLaMA3 语料覆盖 2023 年 3 月以前 | 选择期的结果可能含记忆 | 确认期在截止之后；ChronoBERT 对照 |
+| 漂移窗口在相邻事件间重叠 | 标准误偏小 | 按季度的 Fama–MacBeth；按事件日和按月聚类都报告 |
+| 时间序列 SUE 的取数晚于公告 | 对照变量不严格点时 | 只作对照；可交易的对照用 `car01` |
+| v1 与 v2 数据共存于同一卷 | 误写、误读或占满空间 | v2 全部写新目录；`paths.yaml` 不含 v1 路径并有测试；C0 先查容量 |
+| 实验中反复修改评估代码 | 结论被口径调整污染 | 回退规则；只修错误不改口径；改动记入 worklog |
+
+## 12. 算力、时间与费用（估算）
+
+- 工作量：代码阶段约 10–13 个有效工作日，实验阶段约 3–5 个。
+- GPU：只有 E4。约 2.4 万篇、每篇前 512 token，LLaMA3 不到 1 小时；`full` 文本约 3 小时；问答特征（6a）另算。
+- Pod：L40S 每小时 1.09 美元，实验阶段合计约 10–15 小时；代码阶段的开机时间取决于在 Pod 上开发多久。250 GB 卷每月约 17.5 美元，保留 v1 数据不改变这笔费用。
+- 代码阶段不需要 GPU。除 C0 的盘点、C3 的夹具抓取和 C7 的小样本端到端外，其余工作不依赖 Pod。
+- 空闲时提醒用户可以 Terminate Pod；Terminate 之前确认 `git status` 干净并已推送。
+
+## 13. 产出清单
+
+- [ ] 标签 `v1-fnspid` 与分支 `edgar-pead`；清理提交
+- [ ] 2015–2026 的成分股、价格、市值、CIK 映射与覆盖率报告（v2 目录）
+- [ ] `docs.parquet`、`events.parquet` 与接入报告（含两项时间戳校验）
+- [ ] 基线事件研究：`car01`、SUE 的漂移表与累计收益路径图
+- [ ] 选择期全部候选的结果表
+- [ ] 预注册文件 `docs/prereg.md`（主规格、选择期结果、确认期动用记录）
+- [ ] 确认期主结果，以及其余候选的次要结果
+- [ ] 组合回测表：持有期 × 成本，选择期与确认期分列，对照组合与 alpha
+- [ ] 稳健性表与安慰剂检验
+- [ ] `results/edgar/summary.md` 汇总；v2 研究报告（README）留到 9.3
+
+## 附录 A：代码清理清单（C1 使用）
+
+**删除（FNSPID 专用或 v1 专用；标签里保留全部历史）**
+
+| 路径 | 原因 |
+| --- | --- |
+| `news/download_fnspid.py`、`parse_fnspid.py`、`source_stats.py`、`candidates.py`、`sources/fnspid.py` | FNSPID 的下载、解析、统计、候选集 |
+| `news/validate_timezone.py` | 用 Wayback 校验 Benzinga / nasdaq 时间戳；EDGAR 的校验另写 |
+| `news/ticker_map.py` | FNSPID 代码写法的映射；EDGAR 用 CIK |
+| `news/news_id.py` | URL + 标题的哈希；EDGAR 用受理号做键 |
+| `text/summarize_vllm.py`、`models/run_summary.sh` | AI 摘要在 v1 无增量；以后需要 vLLM 时从标签取回 |
+| `models/run_table_a.sh`、`run_cutoff_1600.sh`、`run_lambda_sensitivity.sh`、`run_delta_embed.sh`、`run_external_backtests.sh` | v1 的批处理；新流水线只保留重写的 `run_downstream.sh` |
+| `analysis/table_a.py`、`signal_decomposition.py`、`freshness.py`、`sanity_contemporaneous.py`、`lambda_sensitivity.py`、`fig_time_consistency.py` | v1 的表格与诊断，由 `event_study.py` 取代 |
+| `configs/external_ridge.yaml`，以及 `configs/` 里其他指向 v1 新闻数据的配置 | 指向 FNSPID 的产物；以后重写 |
+| `tests/test_fnspid_parse.py`、`test_candidates.py`、`test_ticker_map.py`、`test_summarize.py`、`test_build_clean.py` | 对应模块已删除或重写 |
+| `results/news/`、`results/ridge/`、`results/longshort/`、`results/qlib/`、`results/baseline/external_*` | v1 结果，保留在标签里 |
+
+**改名与改造**
+
+| 现在 | 之后 | 改动 | 在哪一步完成 |
+| --- | --- | --- | --- |
+| `news/`（包） | `filings/` | 包名与所有 import | C1 |
+| `news/schema.py` | `filings/schema.py` | `DOCS`、`EVENTS`、`PRED`；去掉 `has_time`、`time_precision`、`date_fix`、`source_file` 和 9:00 口径的特征日 | C1 |
+| `news/align.py` | `filings/align.py` | 只保留 16:00 规则、`to_et`、`next_trading_days` | C1 |
+| `news/build_clean.py` | `filings/events.py` | 删除 `apply_date_fixes`；改为产出事件表 | C3 |
+| `news/filters.py` | `filings/filters.py` | 保留；长度上限按解析后的叙述正文重新设定 | C3 |
+| `data/fill_prices_fnspid.py` 及其测试 | `data/fill_prices_archive.py` | 见 C1 第 6 条 | C1 |
+| `data/build_universe.py`、`download_prices.py`、`market_cap.py` | 同名 | 日期范围与 v2 路径 | C2 |
+| `text/embed.py`、`text/bow_baseline.py` | 同名 | 键 `doc_id`；文本类型 `head`、`full` | C5 |
+| `models/labels.py` | 同名 | 事件窗口标签 | C4 |
+| `models/aggregate.py`、`models/pca_export.py` | 同名 | 键同步；只有一种对齐口径 | C5 |
+| `models/ridge_suffstats.py` | 同名 | 求解器不动；窗口、目标、选 λ 的分组 | C5 |
+| `analysis/longshort.py`、`analysis/dm_test.py` | 同名 | 保留基础函数；加事件持有 | C6 |
+| `models/run_downstream.sh` | 同名 | 重写为新流水线的编排 | C7 |
+| `infra/make_dev_sample.py`、`infra/backup.sh` | 同名 | 改为 EDGAR 产物与 v2 路径；重写之前直接退出 | C3、C7 |
+| `paths.yaml`、`common/__init__.py` | 同名 | `dataset: edgar8k`；v2 路径 | C1 |
+| `Makefile` | 同名 | 删除旧目标，逐步加新目标 | C1 起 |
+| `CLAUDE.md`、`README.md`、`docs/plan.md`、`docs/worklog.md` | 同名 | 见 C0、C1 | C0、C1 |
+| `tests/test_interfaces.py`、`test_align.py`、`test_repo.py`、`test_aggregate.py` 等 | 同名 | 随接口同步 | 各步 |
+
+**保留不动**：`infra/` 其余文件、`text/pooling.py`、`text/batching.py`、`analysis/baseline_report.py`、`analysis/incremental_test.py`、`qlib_ext/`。
+
+## 附录 B：计划 v2.1 的阶段与本文步骤的对应
+
+| 计划阶段 | 代码步骤 | 实验步骤 |
+| --- | --- | --- |
+| 0 分支与清理 | C0、C1 | 无 |
+| 1 数据底座延长与 CIK 映射 | C2 | E1 |
+| 2 EDGAR 接入 | C3 | E2（判定门 A） |
+| 3 标签、事件研究、无文本基线 | C4 | E3 |
+| 4 文本意外第一版 | C5 | E4、E5（B1）、E6（B2） |
+| 5 组合回测与稳健性 | C6 | E7（判定门 C） |
+| 集成与编排（计划第 6 节的集成测试） | C7 | E0、E8 |
+| 6 扩展探索 | 本轮不做 | 本轮不做 |
+| 7 Qlib 融合与模拟盘准备 | 本轮不做 | 本轮不做 |
+| 8 报告、合并与数据清理 | 本轮不做 | 本轮不做 |
+
+相对计划 v2.1 只有一处实质修正：组合回测的分组断点改为点时可得（C6 第 1 条）。事件研究的回归仍按计划用季度内排名，并加一行点时标准化的稳健性。
+
+## 附录 C：EDGAR 接口要点
+
+**已在 SEC 官方页面核实（2026-12）**
+
+- 申报历史：`https://data.sec.gov/submissions/CIK##########.json`，CIK 为含前导零的 10 位。
+- companyfacts：`https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json`。
+- 批量包：`https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip`，每晚约美东 3:00 重新发布；`https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`。
+- 这些接口不需要认证或 API key。
+- 申报历史里最近的申报是列式数组，至少覆盖一年或 1,000 条（取多者）；更早的申报在 `files` 指向的附加 JSON 里。用批量包可以避开逐个翻页。
+- 公平访问：最高每秒 10 次请求；User-Agent 要声明身份和联系方式，官方示例格式是 `Sample Company Name AdminContact@<sample company domain>.com`。
+- 申报目录：`/Archives/edgar/data/<CIK>/<去掉连字符的受理号>/`，目录里有 `index.json`；申报索引页是 `<受理号>-index.html`；完整提交文本是 `<受理号>.txt`。
+- EDGAR 工作日 6:00 至 22:00（美东）运行；17:30 之后提交的申报在下一个工作日发布，并出现在下一个工作日的索引里。
+
+**用一条真实记录核实过（苹果 2026-11-02 的 8-K，受理号 0000320193-26-000024）**
+
+- 申报历史的 `filings.recent` 含 `accessionNumber`、`filingDate`、`reportDate`、`acceptanceDateTime`、`form`、`items` 等字段；`items` 为 `2.02,9.01`。
+- JSON 的受理时间是 `2026-11-02T21:30:23.000Z`，申报索引页显示 `2026-11-02 16:30:23`，正好差 5 小时：JSON 是 UTC，索引页是美东时间。
+- 附件 EX-99.1 的文件是 `a8-kex991q4202609262026.htm`，约 172 KB。
+
+**没有核实，实现时要验证**
+
+- 只核对了这一条记录的时区口径。E2 的 200 份抽样就是为了确认它在各年份、冬夏令时都成立。
+- 附件编号不完全统一（EX-99、EX-99.01、把补充材料放在 EX-99.2）是经验判断，分布以实际数据为准。
+- 受理时间不等于新闻稿首发时间：公司可能先在通讯社发稿、稍后才提交 8-K。它只会偏晚不会偏早，所以不引入前视偏差，但可能把事件日错后一天。论文自己用的是 I/B/E/S 的公告时刻。
+
+## 附录 D：`docs/prereg.md` 模板
 
 ```markdown
-基于 LLM 新闻嵌入的美股截面选股因子研究（复现 Chen, Kelly & Xiu）｜Python, Qlib, PyTorch, vLLM, LightGBM, RunPod
-- 基于 Microsoft Qlib 搭建美股研究流水线：S&P 500 时点成分股 2015–2023（约 X 只），自建价格数据并转为 Qlib 格式，复现 Alpha158 + LightGBM 基线
-- 处理 FNSPID 约 X 万条新闻，校验时区、按原文规则去重，按时间戳精度分层对齐交易日（9:00 ET 截止 / 次日开盘）；在云端 L40S 上用 LLaMA3-8B 与按年滚动的时间一致模型 ChronoBERT 提取标题、原文、AI 摘要三种文本的嵌入，以充分统计量实现 4096 维年度滚动 Ridge
-- 文本因子日均 IC X.XX%，五分位多空等权夏普 X.X（EWCT 换手控制、10 bps 成本后 X.X）；与 Alpha158 融合后 Rank IC 由 X.XX 提升至 X.XX
-- 消融：AI 摘要输入相对原文提升 X；推迟一天建仓后夏普衰减 X%；ChronoBERT 与 LLaMA3-8B 差异 X，说明 LLM 前视偏差影响有限/显著
+---
+primary:
+  model: finbert            # 按规则确定后填写
+  text_type: head
+  target: car01
+  drift: drift_2_60
+  controls: [car01]
+  lambda_mode: validation
+selection_period: [2020-01-01, 2023-12-31]
+confirmation_period_start: 2024-01-01
+frozen_at: <UTC 时间>
+frozen_commit: <冻结前最后一次代码提交的哈希；文件不可能包含自己的提交哈希>
+---
+
+# 预注册
+
+## 1. 选择期结果（全部候选）
+<候选 × 漂移窗口的表：系数、t 值、链路检查、安慰剂>
+
+## 2. 主规格的确定
+<默认规格的结果；是否有候选高出 0.5 个 t 值；最终选择与理由>
+
+## 3. 判定门 B2 的判定方式
+<照抄第 6 节 B2 的三条>
+
+## 4. 确认期动用记录
+| 序号 | 日期 | 规格 | 目的 | 结果文件 | 提交 |
+| --- | --- | --- | --- | --- | --- |
 ```
 
-写法要点：写清基线与提升幅度、成本假设、一个消融结论。年化收益单独出现没有说服力。
+## 附录 E：worklog 条目与停止点汇报的格式
 
-**面试可能追问的问题**
+worklog 条目（新条目写在最上面）：
 
-- 为什么用嵌入而不是让模型直接打分？（信息保留 vs prompt 限制，见 2.1）
-- 如何保证新闻没有泄漏未来？（时区校验、分层对齐与开盘到开盘标签、仅日期记录按 23:59 处理、按年滚动的 ChronoBERT、摘要抽查）
-- 为什么 Ridge 用全维而不是先降维？充分统计量是怎么算的？
-- 为什么不做 13B 规模对照？
-- 文本因子和量价因子的相关性多高？融合提升是否显著？
-- 信号在多少成本下消失？EWCT 如何在换手和收益之间权衡？
-- 结果与原文差距的来源是什么？（大盘股、数据覆盖、时间戳精度、文本质量、样本期）
-- 为什么把全部计算放在云端一台固定配置的机器上？（避免本地与云端两套环境、数据不用来回搬、GPU 型号按单位工作量成本选）
+```markdown
+## <日期>（<步骤，如 C3 或 E2>）· <一句话标题>
+
+- 做了什么：
+- 产出在哪：
+- 下一步：
+- 遗留问题：
+```
+
+停止点汇报：
+
+```markdown
+**结论**：<一句话，例如"判定门 A 通过"或"C7 验收完成，可以进入实验阶段">
+**证据**：<关键数字，各自所在的文件；测试结果；日志路径>
+**与预期不符或拿不准的地方**：<没有就写"无">
+**需要你决定**：<具体的问题和可选项>
+```
+
+## 附录 F：定稿相对交接原稿的改动（2026-12-25，用户确认）
+
+| 位置 | 改动 | 原因 |
+| --- | --- | --- |
+| 第 4 节第 7 项、5.2、C2 | 双重股权公司只留一只代表股票 | 一份申报对应两只股票时 `doc_id` 会重复，同一事件会被算两次 |
+| 第 4 节第 8 项、第 6 节、C4 | 季度序列的 t 值用滞后 1 期 | 日频默认的滞后 5 期在 16 个季度上偏松 |
+| 第 4 节第 9 项、第 6 节、C4、C5 | 写明判定门的控制变量、窗口、LLaMA3 的算法和五分位断点 | 原稿各处说法不一或没有定义 |
+| 第 4 节第 10 项、第 6 节、C3 | 报告有价格的事件占比，注明幸存者偏差 | 历史价格包止于 2023-12-28，确认期有缺口 |
+| 第 1 节 | 待核实事项换成核实结果 | C0 已完成 |
+| 2.1、2.2、5.6、E1 | LM 词典列入 v2 路径与允许的 v1 读取；允许提交测试夹具；测试依赖同时进 `requirements-dev.txt` | 原稿遗漏 |
+| 5.6 | 标签改放 `labels_v2/`；`DATASET` 只接受 `edgar` 开头的名字 | 原路径在 v1 目录里；原来可以用环境变量指回 v1 目录 |
+| 5.6、C1、第 10 节 | v1 路径测试扩大到 `Makefile`、`configs/`、`infra/` 和代码；C1 删掉所有写死 v1 路径的目标，三个待重写的脚本先直接退出 | 原来的 `make qlib-dump` 会写进 v1 的 Qlib 目录，`make_dev_sample.py` 会删掉 v1 的开发样本 |
+| C1 验收 | 列明 `fnspid` 允许出现的位置 | 原条件与 C3 才改的脚本、标签名和路径测试冲突 |
+| C5、E6、附录 D | `frozen_commit` 记冻结前的代码提交；每次动用确认期后先提交记录 | 文件不能包含自己的提交哈希；追加记录会触发锁 |
+| 3.2 | 对照表写明论文保留财务表格、做匿名化、用上一季度断点 | 原稿写成"文本相同" |
 
 ## 来源
 
-- 论文全文：项目中的 `ssrn-4416687.pdf`（SSRN 4416687 最新版）。第 2 节的设定与数字均出自该文，表号、图号指该版本
-- [SSRN 论文页](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4416687)、[Dacheng Xiu 主页](https://dachxiu.chicagobooth.edu/)：工作论文状态与获奖信息
-- [Bryan Kelly 演讲幻灯片](https://jacobslevycenter.wharton.upenn.edu/wp-content/uploads/2024/09/Kelly-WhartonJL.pdf)、[Sophia Li 讨论幻灯片](https://jacobslevycenter.wharton.upenn.edu/wp-content/uploads/2024/09/ExpectedReturnAndLLM_Discussion_SophiaZhengziLi_NoPause.pdf)：基于较早版本，部分设定已被最新版取代
-- [FNSPID 数据卡（Hugging Face）](https://huggingface.co/datasets/Zihan1004/FNSPID)、[FNSPID GitHub](https://github.com/Zdong104/FNSPID_Financial_News_Dataset)、[FNSPID 论文 arXiv 2402.06698](https://arxiv.org/abs/2402.06698)：数据构成、字段、时间戳样本、文件大小与许可
-- [Alpaca 历史新闻数据文档](https://docs.alpaca.markets/us/docs/historical-news-data)、[Alpaca News API 参考](https://docs.alpaca.markets/us/reference/news-3)：可扩展新闻源
-- [financial-news-multisource（Hugging Face）](https://huggingface.co/datasets/Brianferrell787/financial-news-multisource)、[Drinkall Yahoo Finance 数据集](https://github.com/felixdrinkall/financial-news-dataset)：可扩展新闻源
-- [ChronoBERT 模型卡](https://huggingface.co/manelalab/chrono-bert-v1-20181231)、[Chronologically Consistent Large Language Models](https://arxiv.org/abs/2502.21206)：时间一致模型
-- [RunPod GPU 定价页](https://www.runpod.io/pricing)、[RunPod Pod 概览](https://docs.runpod.io/pods/overview)、[RunPod：用 VS Code / Cursor 连接 Pod](https://docs.runpod.io/pods/configuration/connect-to-ide)：云端配置、存储语义、SSH 连接
-- [Claude Code 桌面应用文档（SSH 会话）](https://code.claude.com/docs/en/desktop)：远程开发工作流
-- [OpenAI 批处理 API 文档](https://developers.openai.com/zh-Hans/api/docs/guides/batch)、[ChatGPT 与 API 计费说明](https://help.openai.com/en/articles/8156019-is-api-usage-included-in-chatgpt-subscriptions-even-if-you-have-a-paid-chatgpt-account)：ChatGPT 嵌入可选扩展
-- [Qlib Issue #687](https://github.com/microsoft/qlib/issues/687)、[Issue #1953](https://github.com/microsoft/qlib/issues/1953)、[yfinance Issue #2422](https://github.com/ranaroussi/yfinance/issues/2422)：数据获取现状
+- 论文最新版：<https://arxiv.org/html/2612.17923v1>（第 4 节与附录 H）
+- SEC：[Accessing EDGAR Data](https://www.sec.gov/os/accessing-edgar-data)、[EDGAR APIs](https://www.sec.gov/page/sec-api-documentation)、[Webmaster FAQ（内容可自由再利用）](https://www.sec.gov/files/about/webmaster-faq.htm)、[申报日规则](https://www.sec.gov/page/edgar-how-do-i-determine-status-my-filing)
+- Martineau (2022), [Rest in Peace Post-Earnings Announcement Drift](https://nowpublishers.com/article/Details/CFR-0122)
+- Wu, Akin, Martineau, Grégoire, Veneris (2025), <https://arxiv.org/pdf/2509.24254v2>
+- ChronoBERT 模型卡：<https://huggingface.co/manelalab/chrono-bert-v1-20221231/raw/main/README.md>
+- 仓库 `dingtao-shen/llm-news-alpha`（`main`，提交 `dbef1f2`）：`README.md`、`CLAUDE.md`、`Makefile`、`paths.yaml`、`docs/worklog.md` 及各模块源码；`results/prices/` 的覆盖率报告
