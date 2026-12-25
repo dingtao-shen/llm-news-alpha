@@ -11,7 +11,8 @@ BG := bash infra/run_bg.sh
         universe prices prices-fill qlib-dump cik-map market-cap qlib-baseline \
         edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample \
         labels sue baselines \
-        embed-all bow aggregate ridge-all
+        embed-all bow aggregate ridge-all \
+        selection prereg-freeze confirm confirm-secondary
 
 help:  ## 列出所有目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -105,6 +106,19 @@ aggregate:  ## [Pod] 每个事件取主文档的嵌入，另做 LLaMA3 的 PCA-2
 
 ridge-all:  ## [Pod] 后台：全部模型的滚动 Ridge → 文本意外（要 labels、aggregate、bow；已有产物时退出）
 	$(BG) ridge-all $(PY) -m models.ridge_suffstats
+
+# ---------------------------------------------------------------- 选择期与确认期（E5、E6）
+selection:  ## [Pod] 选择期评估全部候选、选主规格、判定门 B1，写 docs/prereg.md 草稿；跑完停下汇报
+	$(PY) -m analysis.selection
+
+prereg-freeze:  ## 用户确认主规格之后：冻结 docs/prereg.md（之后还要提交）
+	$(PY) -m analysis.prereg freeze
+
+confirm:  ## [Pod] 确认期只评估主规格一次，判定门 B2；要求 docs/prereg.md 已冻结并提交
+	$(PY) -m analysis.confirm
+
+confirm-secondary:  ## [Pod] 其余候选在确认期的次要结果；要先跑完 confirm 并提交动用记录
+	$(PY) -m analysis.confirm --secondary
 
 # ---------------------------------------------------------------- 通用
 test:  ## [Mac/Pod] 单元测试

@@ -7,7 +7,7 @@
 - 回归里信号和控制变量都换成季度内分位排名（−0.5 到 0.5），系数读作"从最低到最高排名，漂移差多少"。
   另一行稳健性改用上一季度的均值和标准差做标准化。
 - 拆分：年份、盘前 / 盘中 / 盘后、市值三分位（公告前一交易日的市值，季度内分组）。
-- 时期限制：文本信号只能看选择期；确认期要过确认期锁；全样本只对不含文本的基线信号开放。
+- 时期限制：文本信号只能看选择期；确认期要有确认期锁发的通行证（analysis/prereg.py），只从 make confirm 进；全样本只对不含文本的基线信号开放。
   限制在组表时执行：不在时期内的事件，漂移标签根本不读进来。
 运行：make baselines；文本信号：python -m analysis.event_study --signal finbert__head --period selection
 """
@@ -22,6 +22,7 @@ import numpy as np
 import polars as pl
 
 from analysis.dm_test import nw_tstat
+from analysis.prereg import Access, refusal_as_message
 from common import ROOT, load_paths
 from common.periods import CONFIRMATION_START, SELECTION
 from data.sue import attach
@@ -36,16 +37,11 @@ PATH = (-5, 60)
 
 
 # ---------------------------------------------------------------- 时期限制与组表
-def confirmation_lock() -> None:
-    """确认期锁：docs/prereg.md 已提交且工作区无改动才放行。实现在 C5 第 6 项，在那之前一律拒绝。"""
-    raise PermissionError("the confirmation period is locked: docs/prereg.md is not frozen and the lock is not implemented yet (docs/plan.md C5)")
-
-
-def check_period(signal: str, period: str) -> None:
+def check_period(signal: str, period: str, access: Access | None = None) -> None:
     if period not in PERIODS:
         raise ValueError(f"unknown period {period!r}")
-    if period == "confirmation":
-        confirmation_lock()
+    if period == "confirmation" and not isinstance(access, Access):
+        raise PermissionError("the confirmation period is locked: it can only be opened by `make confirm` (analysis/prereg.py)")
     if period == "full" and signal not in BASELINES:
         raise PermissionError(f"{signal}: text signals may only be evaluated on the selection period; 'full' is for {', '.join(BASELINES)}")
 
@@ -96,9 +92,9 @@ def add_size(df: pl.DataFrame, mcap: pl.DataFrame | None) -> pl.DataFrame:
     return df.with_columns(((pl.col("mcap").rank("ordinal").over("quarter") - 1) * 3 // n + 1).cast(pl.Int32).alias("size")).drop("_i", "_d", "mcap")
 
 
-def build_table(signal: str, period: str, events: pl.DataFrame, labels: pl.DataFrame, sue: pl.DataFrame, pred: pl.DataFrame | None = None, prev_q4: pl.DataFrame | None = None, mcap: pl.DataFrame | None = None) -> pl.DataFrame:
+def build_table(signal: str, period: str, events: pl.DataFrame, labels: pl.DataFrame, sue: pl.DataFrame, pred: pl.DataFrame | None = None, prev_q4: pl.DataFrame | None = None, mcap: pl.DataFrame | None = None, access: Access | None = None) -> pl.DataFrame:
     """主样本事件 + signal + 控制变量 + 分组 + 漂移标签。断点用时期之外的上一季度信号，但漂移只读时期之内的。"""
-    check_period(signal, period)
+    check_period(signal, period, access)
     ev = main_sample(events).select("event_id", "cik", "ticker", "day0", "timing", "fiscal_period_end", "late_filing").sort("day0", "ticker")
     known = labels.select(pl.col("datetime").alias("day0"), pl.col("instrument").alias("ticker"), "car01", "pre_20_2")
     ev = attach(ev, sue).join(known, on=["day0", "ticker"], how="left", maintain_order="left")
@@ -262,22 +258,32 @@ def study(signal: str, period: str, table: pl.DataFrame, labels: pl.DataFrame, r
     return r
 
 
+def load_inputs(paths: dict) -> dict:
+    """build_table 的公共输入：事件、标签、SUE、市值（没有市值文件时为 None，市值拆分为空）。"""
+    mcap = Path(paths["market_cap"])
+    return {"events": pl.read_parquet(paths["filings"]["events"]), "labels": pl.read_parquet(paths["labels"]), "sue": pl.read_parquet(paths["sue"]), "mcap": pl.read_parquet(mcap) if mcap.exists() else None}
+
+
+def load_pred(paths: dict, name: str, column: str = "score") -> dict:
+    """文本信号的预测，以及当年模型给上年第四季度打的分。column 换成 score_fixed 等就是稳健性版本。"""
+    read = lambda f: pl.read_parquet(Path(paths["pred_dir"]) / f).select("datetime", "instrument", pl.col(column).alias("score"))
+    return {"pred": read(f"{name}.parquet"), "prev_q4": read(f"{name}__prev_q4.parquet")}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--signal", nargs="+", required=True, help=f"基线信号 {', '.join(BASELINES)}，或 pred_dir 里的文件名（不带后缀）")
     ap.add_argument("--period", choices=PERIODS, default="selection")
     args = ap.parse_args()
-    for s in args.signal:
-        check_period(s, args.period)
+    with refusal_as_message():
+        for s in args.signal:
+            check_period(s, args.period)
     paths = load_paths()
-    read = lambda p: pl.read_parquet(p)
-    events, labels, sue = read(paths["filings"]["events"]), read(paths["labels"]), read(paths["sue"])
-    mcap = read(paths["market_cap"]) if Path(paths["market_cap"]).exists() else None
+    inputs = load_inputs(paths)
     for s in args.signal:
         base = s in BASELINES
-        pred, prev_q4 = (None, None) if base else (read(Path(paths["pred_dir"]) / f"{s}{x}.parquet") for x in ("", "__prev_q4"))
         res = ROOT / paths["results"] / "edgar" / ("baselines" if base else "signals")
-        r = study(s, args.period, build_table(s, args.period, events, labels, sue, pred, prev_q4, mcap), labels, res)
+        r = study(s, args.period, build_table(s, args.period, **inputs, **({} if base else load_pred(paths, s))), inputs["labels"], res)
         head = next(x for x in r["regressions"] if x["drift"] == "drift_2_60" and x["method"].startswith("季度"))
         print(f"{s} {args.period}: {r['events']:,} events; drift_2_60 Fama–MacBeth {f(head['coef'])} (t {f(head['t'], 't')}) -> {res / f'{s}__{args.period}.md'}", flush=True)
 
