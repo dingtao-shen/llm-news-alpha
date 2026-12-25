@@ -218,7 +218,7 @@ data/      cik_map.py + cik_overrides.yaml（新）  sue.py（新）  fill_price
 text/      embed.py  embed_all.py（新）  pooling.py  batching.py  bow_baseline.py
 models/    labels.py  aggregate.py  ridge_suffstats.py  pca_export.py  run_downstream.sh
 analysis/  event_study.py（新）  selection.py（新，选择期与 B1）  prereg.py（新，预注册与确认期锁）  confirm.py（新，确认期与 B2）
-           longshort.py  dm_test.py  baseline_report.py  incremental_test.py
+           backtest.py（新，组合回测与判定门 C）  robustness.py（新）  longshort.py  dm_test.py  baseline_report.py  incremental_test.py
 qlib_ext/  本轮不改
 docs/      plan.md（本文件）  worklog.md  prereg.md（E5 生成）
 tests/synthetic.py            # 测试共用的合成收益与事件（新）
@@ -948,6 +948,20 @@ C5 分两次交付：前五项（嵌入、词袋、聚合、Ridge、PCA）和 C4
 | E5 自查 | 链路检查 t 低于 2、安慰剂 t 的绝对值不低于 2 时，报告里提示先查错；不是判定门，不影响 B1 | 正文只写“明显为正”“接近零” |
 | 判定门 B2 | 系数显著为正但五分位价差不到 0.5 个百分点时，标为不通过，由用户决定去向 | 第 6 节的去向表没有这种情形 |
 | 8.1 | 选择期评估、冻结和确认期评估都要求代码已提交，并把提交哈希写进输出 | 结果要能对上一个提交 |
+
+### C6 实现时与正文不同的地方（2026-12-25）
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| C6 第 1 步 | 同一只股票的新事件从它自己的 d0+2 起取代旧事件，即使新事件不在最高或最低组 | 持有 60 天时，下一次财报常落在持有期内；旧信号应让位给新信息 |
+| C6 第 1 步 | 任何一边不足 5 只时当天空仓；空仓的日子收益记 0，仍计入夏普 | 正文没有规定最少只数；报告同时列出有仓位天数 |
+| C6 第 1 步 | d0+1 没有价格的事件不进组合；持有期内退市的，之后收益记 0 | 建不了仓；第二条会漏掉退市当天的损失，报告里要注明 |
+| C6 第 1 步 | 市值加权用前一日收盘的市值 | 点时可得 |
+| C6 第 2 步 | 时期按收益日划分：2024-01-01 起的收益日算确认期。`--period selection` 只读 2023 年底之前的事件和收益，不用过锁 | 2023 年末的事件会持有到 2024 年；选择期内试其他信号不应动用确认期 |
+| C6 第 3 步、判定门 C | alpha 用日频回归，两边都扣 10 bps，Newey–West 滞后 5 天；判定用对 `car01` 组合加市场的回归，另列只对市场、再加 SUE 组合两种 | 正文没有写明扣费口径和因子组合 |
+| 判定门 C | 三条要在同一个持有期（20 或 60）上同时满足；“2024–2026 年为正”按扣 10 bps 后的年化收益判断 | 正文没有写明 |
+| C6 第 5 步、E7 | 全期回测和稳健性各算一次动用，都要过锁、先提交上一次的记录；另外要求判定门 B2 已通过 | E7 写明“判定门 B 通过后做” |
+| C6 第 4 步 | 安慰剂打乱 200 次，看毛夏普的分布 | 一次打乱说明不了问题 |
 
 ## 来源
 
