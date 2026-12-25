@@ -14,6 +14,7 @@ DOCS（docs.parquet，接口文件 0，键 doc_id，按 doc_id 排序，行组�
   body_chars      int   叙述正文字符数
   table_chars     int   被去掉的表格字符数
   url             str
+  is_main         bool  主文档：每份申报恰好一份，事件表和嵌入只用它（选法见 filings/sources/edgar8k.py）
 
 EVENTS（events.parquet，接口文件 1，键 event_id）：
   event_id        str   `<ticker>:<day0>`
@@ -31,7 +32,8 @@ PRED（pred.parquet，接口文件 3，键 (datetime = day0, instrument)）：sc
 import polars as pl
 
 DOCS = {"doc_id": pl.Utf8, "ticker": pl.Utf8, "cik": pl.Int64, "accession": pl.Utf8, "form": pl.Utf8, "items": pl.Utf8, "exhibit_type": pl.Utf8,
-        "ts_utc": pl.Datetime("us"), "title": pl.Utf8, "body": pl.Utf8, "body_chars": pl.Int32, "table_chars": pl.Int32, "url": pl.Utf8}
+        "ts_utc": pl.Datetime("us"), "title": pl.Utf8, "body": pl.Utf8, "body_chars": pl.Int32, "table_chars": pl.Int32, "url": pl.Utf8,
+        "is_main": pl.Boolean}
 
 TIMINGS = ("pre_market", "intraday", "after_hours")
 EVENTS = {"event_id": pl.Utf8, "doc_id": pl.Utf8, "ticker": pl.Utf8, "ts_et": pl.Datetime("us"), "day0": pl.Date, "timing": pl.Utf8,

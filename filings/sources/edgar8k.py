@@ -7,7 +7,9 @@
   parse     分片 → docs.parquet：选主文档、解析正文、确定 ticker。
 
 - 附件类型只有 -index-headers.html 里有，目录的 index.json 没有，所以不取后者。
-- 主文档：EX-99.1 优先，其次 EX-99、EX-99.01，再按编号从小到大、按序号先后。其余 EX-99 类附件也进 docs.parquet，is_main = False。
+- 主文档：EX-99.1 优先，其次 EX-99、EX-99.01，再按编号从小到大、按序号先后。选中的那份没有新闻标题（"X Reports … Results"）、
+  而同一申报的另一个附件有时，改选后者：有的公司固定把财务附录放在 EX-99.1、新闻稿放在 EX-99.2（Prologis），强生用过 EX-99.15。
+  只看申报自身的内容。其余 EX-99 类附件也进 docs.parquet，is_main = False。
 - doc_id = <受理号>:<附件类型>；同一申报内同类型重复时，第二份起末尾加 :2、:3。
 - 同一份申报挂在多个 CIK 名下时只保留一次（母子公司联合申报）。
 运行：make edgar-index / edgar-download / edgar-parse。试跑见 infra/make_dev_sample.py。
@@ -17,6 +19,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import json
+import multiprocessing
+import os
 import re
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -29,6 +34,7 @@ from common import load_paths, ncpu
 from data.cik_map import load_share_classes, representative
 from filings.align import event_days, load_calendar_from_prices, to_et
 from filings.edgar_client import WWW, EdgarClient, SecClient
+from filings.parse_exhibit import is_headline, parse
 from filings.schema import DOCS, check_schema
 from filings.submissions import Read, company_history, open_reader
 
@@ -162,3 +168,133 @@ def download(client: SecClient, index: pl.DataFrame, raw_dir: Path, per_shard: i
                 n += len(chunk)
                 print(f"year={year} part-{k:05d}: {len(chunk)} filings, {len(rows)} files ({n}/{len(todo)})", flush=True)
     return n
+
+
+# ---------------------------------------------------------------- 解析
+MIN_BODY = 500                      # 判定门 A 的正文下限，改选主文档时也用它
+HEADERS = {"accession": pl.Utf8, "cik": pl.Int64, "ts_header_et": pl.Datetime("us"), "ex99": pl.Utf8, "status": pl.Utf8}
+QUALITY = {"doc_id": pl.Utf8, "accession": pl.Utf8, "is_main": pl.Boolean, "main_switched": pl.Boolean, "boilerplate_chars": pl.Int32, "tables": pl.Int32,
+           "tables_dropped": pl.Int32, "capped": pl.Boolean, "garbled": pl.Boolean}
+_PARSED = {"doc_id": pl.Utf8, "accession": pl.Utf8, "exhibit_type": pl.Utf8, "title": pl.Utf8, "body": pl.Utf8, "table_chars": pl.Int32, "url": pl.Utf8} | {
+    c: t for c, t in QUALITY.items() if c not in ("doc_id", "accession")}
+
+
+def choose_main(docs: list[tuple[str, str]]) -> int:
+    """docs：按附件优先级排好的 [(标题, 正文)]。返回主文档的位置。"""
+    if len(docs) > 1 and not is_headline(docs[0][0]):
+        return next((i for i, (title, body) in enumerate(docs) if is_headline(title) and len(body) >= MIN_BODY), 0)
+    return 0
+
+
+def parse_filing(header: dict, exhibits: list[dict]) -> tuple[dict, list[dict]]:
+    """一份申报 → (HEADERS 的一行, 每个 HTML 附件一行)。"""
+    ts, listed = parse_header(header["content"]) if header["content"] is not None else (None, [])
+    ex99 = [d for d in listed if _EX99.fullmatch(d["type"])]
+    order = {d["filename"]: i for i, d in enumerate(html_exhibits(listed))}
+    ex = sorted((e for e in exhibits if e["content"] is not None), key=lambda e: order[e["filename"]])
+    status = ("no_header" if header["content"] is None else "no_ex99" if not ex99 else "not_html" if not order else "exhibit_missing" if not ex else "ok")
+    head = {"accession": header["accession"], "cik": header["cik"], "ts_header_et": ts, "ex99": " ".join(f"{d['type']}={d['filename']}" for d in ex99), "status": status}
+    parsed = [parse(e["content"]) for e in ex]
+    main = choose_main([(p.title, p.body) for p in parsed]) if parsed else 0
+    rows = [{"doc_id": i, "accession": e["accession"], "exhibit_type": e["exhibit_type"], "title": p.title, "body": p.body, "table_chars": p.table_chars, "url": e["url"],
+             "is_main": k == main, "main_switched": k == main != 0, "boilerplate_chars": p.boilerplate_chars, "tables": p.tables, "tables_dropped": p.tables_dropped,
+             "capped": p.capped, "garbled": p.garbled}
+            for k, (i, e, p) in enumerate(zip(doc_ids(header["accession"], [{"type": e["exhibit_type"]} for e in ex]), ex, parsed))]
+    return head, rows
+
+
+def parse_shard(path: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
+    heads, exhibits = [], defaultdict(list)
+    for r in pl.read_parquet(path).iter_rows(named=True):
+        (heads if r["kind"] == "header" else exhibits[r["accession"]]).append(r)
+    done = [parse_filing(h, exhibits[h["accession"]]) for h in heads]
+    return pl.DataFrame([h for h, _ in done], schema=HEADERS), pl.DataFrame([r for _, rs in done for r in rs], schema=_PARSED)
+
+
+def assign_tickers(index: pl.DataFrame, cik_map: pl.DataFrame, cal: np.ndarray, classes: dict[str, str]) -> pl.DataFrame:
+    """每份申报的 ticker：day0 当天在池的代码，多只时取代表股票；当天不在池时取区间最近的代码（in_sp500 会是 False）。"""
+    iv = defaultdict(list)
+    for r in cik_map.filter(pl.col("cik").is_not_null()).iter_rows(named=True):
+        iv[r["cik"]].append((r["start"], r["end"], r["ticker"]))
+    et = index.select("accession", "cik", to_et(pl.col("ts_utc")).alias("et"))
+    day0 = event_days(et["et"].to_numpy(), cal)
+    out = []
+    for cik, ts, d0 in zip(et["cik"], et["et"], day0):
+        day = ts.date() if np.isnat(d0) else d0.astype(dt.date)          # 日历之后的新申报：先按受理日归，事件表会剔除并计数
+        pool = {t for a, b, t in iv[cik] if a <= day <= b}
+        if pool:
+            out.append(representative(min(pool), pool, classes))
+        else:
+            out.append(min(iv[cik], key=lambda x: (max((x[0] - day).days, (day - x[1]).days), x[2]))[2] if iv[cik] else None)
+    return et.select("accession").with_columns(pl.Series("ticker", out, dtype=pl.Utf8))
+
+
+def build_docs(index: pl.DataFrame, raw_dir: Path, cik_map: pl.DataFrame, cal: np.ndarray, classes: dict[str, str], workers: int = 1
+               ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """返回 (docs, headers, quality)。只处理 index 里有的申报；还没下载的不会出现在 headers 里。"""
+    files = shards(raw_dir)
+    if workers > 1 and len(files) > 1:
+        # 必须用 spawn：fork 会复制 polars 线程池里的锁，子进程一用 polars 就死锁。子进程各用一个线程（本进程的线程池已经建好，不受影响）。
+        old = os.environ.get("POLARS_MAX_THREADS")
+        os.environ["POLARS_MAX_THREADS"] = "1"
+        try:
+            with ProcessPoolExecutor(min(workers, len(files)), mp_context=multiprocessing.get_context("spawn")) as ex:
+                parts = list(ex.map(parse_shard, files))
+        finally:
+            os.environ.pop("POLARS_MAX_THREADS") if old is None else os.environ.update(POLARS_MAX_THREADS=old)
+    else:
+        parts = [parse_shard(f) for f in files]
+    heads = pl.concat([h for h, _ in parts] or [pl.DataFrame(schema=HEADERS)]).join(index, on="accession", how="semi").sort("accession")
+    rows = pl.concat([r for _, r in parts] or [pl.DataFrame(schema=_PARSED)])
+    meta = index.join(assign_tickers(index, cik_map, cal, classes), on="accession")
+    docs = (rows.join(meta, on="accession", how="inner").with_columns(pl.col("body").str.len_chars().cast(pl.Int32).alias("body_chars"))
+                .select(list(DOCS)).sort("doc_id"))
+    assert docs["doc_id"].is_unique().all(), "duplicate doc_id"
+    assert (docs.group_by("accession").agg(pl.col("is_main").sum())["is_main"] == 1).all(), "every filing needs exactly one main document"
+    check_schema(docs, DOCS, "docs")
+    return docs, heads, rows.join(index, on="accession", how="semi").select(list(QUALITY)).sort("doc_id")
+
+
+def write_docs(docs: pl.DataFrame, heads: pl.DataFrame, quality: pl.DataFrame, paths: dict) -> None:
+    for df, key in ((heads, "headers"), (quality, "parse_quality"), (docs, "docs")):
+        out = Path(paths["filings"][key]); out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        df.write_parquet(tmp, row_group_size=DOCS_ROW_GROUP, compression="zstd")
+        tmp.replace(out)
+
+
+def guard(path: Path, overwrite: bool) -> None:
+    if path.exists() and not overwrite:
+        raise SystemExit(f"{path} already exists; pass --overwrite to rebuild it (ask the user first)")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("step", choices=["index", "download", "parse"])
+    ap.add_argument("--api", action="store_true", help="index：逐家公司请求申报历史，不用批量包")
+    ap.add_argument("--refresh", action="store_true", help="index：重新下载批量包或 API 缓存")
+    ap.add_argument("--overwrite", action="store_true", help="重建已有的 filings_index / docs（先问用户）")
+    args = ap.parse_args()
+    paths = load_paths()
+    edgar, idx = Path(paths["raw"]["edgar"]), Path(paths["filings"]["index"])
+    if args.step == "index":
+        guard(idx, args.overwrite)
+        index, stats = build_index(open_reader(EdgarClient(), edgar, args.api, args.refresh), pl.read_parquet(paths["cik_map"]))
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        index.write_parquet(idx)
+        idx.with_name("filings_index_stats.json").write_text(json.dumps(stats, indent=2))
+        print(json.dumps(stats, indent=2))
+    elif args.step == "download":
+        client = EdgarClient()
+        n = download(client, pl.read_parquet(idx), edgar / "filings")
+        print(f"downloaded {n} filings, {client.n_requests} requests")
+    else:
+        guard(Path(paths["filings"]["docs"]), args.overwrite)
+        cal = load_calendar_from_prices(Path(paths["raw"]["prices_csv"]) / "SPY.csv")
+        docs, heads, quality = build_docs(pl.read_parquet(idx), edgar / "filings", pl.read_parquet(paths["cik_map"]), cal, load_share_classes(), ncpu())
+        write_docs(docs, heads, quality, paths)
+        print(f"{len(heads)} filings, {len(docs)} exhibits, {docs['is_main'].sum()} main documents, {quality['main_switched'].sum()} switched")
+
+
+if __name__ == "__main__":
+    main()

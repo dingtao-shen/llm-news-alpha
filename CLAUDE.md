@@ -67,7 +67,7 @@ v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这�
 
 | # | 文件 | 键 | 说明 |
 | --- | --- | --- | --- |
-| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url。按 `doc_id` 排序，行组大小等于嵌入分片大小 |
+| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url、is_main（主文档）。按 `doc_id` 排序，行组大小等于嵌入分片大小 |
 | 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、ticker、`ts_et`、`day0`、timing、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
 | 2 | 嵌入分片 `emb_dir/<model>/<text_type>/*part-*.parquet` | `doc_id` | float16 `fixed_size_list` |
 | 3 | `pred.parquet` | `(datetime = day0, instrument)` | `score`（文本意外） |

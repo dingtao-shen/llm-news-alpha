@@ -30,6 +30,8 @@ filings:
   index: /workspace/data/{dataset}/filings_index.parquet     # 申报索引：accession、form、items、受理时间
   docs: /workspace/data/{dataset}/docs.parquet               # 接口文件 0：按 doc_id 排序，行组 = 嵌入分片
   events: /workspace/data/{dataset}/events.parquet           # 接口文件 1
+  headers: /workspace/data/{dataset}/filings_headers.parquet # 每份申报：索引页的美东受理时间、EX-99 附件清单、缺失原因
+  parse_quality: /workspace/data/{dataset}/parse_quality.parquet   # 每个附件：切掉的样板字符数、表格数、乱码标记
 
 emb_dir: /workspace/data/{dataset}/emb         # 接口文件 2：按 doc_id 分片的 float16 嵌入
 agg_dir: /workspace/data/{dataset}/agg         # 事件嵌入：<model>/<text_type>/year=YYYY.parquet

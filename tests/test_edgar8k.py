@@ -2,11 +2,13 @@
 import datetime as dt
 import json
 
+import numpy as np
 import polars as pl
 import pytest
 
-from filings.sources.edgar8k import (INDEX, build_index, doc_ids, download, earnings_8k, exhibit_rank, header_url, html_exhibits, near_membership,
-                                     parse_header, shards)
+from filings.schema import DOCS
+from filings.sources.edgar8k import (INDEX, assign_tickers, build_docs, build_index, choose_main, doc_ids, download, earnings_8k, exhibit_rank, header_url,
+                                     html_exhibits, near_membership, parse_header, shards)
 
 D, T = dt.date, dt.datetime
 
@@ -104,3 +106,49 @@ def test_earnings_8k_needs_the_exact_item():
     h = pl.DataFrame({"accession": ["a", "b", "c"], "cik": [1] * 3, "form": ["8-K", "8-K", "8-K12B"], "items": ["1.01, 2.02", "12.02", "2.02"], "ts_utc": [None] * 3,
                       "filing_date": [None] * 3, "report_date": [None] * 3}, schema=INDEX)
     assert earnings_8k(h)["accession"].to_list() == ["a"]
+
+
+CAL = np.array([np.datetime64("2019-12-30") + i for i in range(0, 800) if np.is_busday(np.datetime64("2019-12-30") + i)])
+NEWS = "Example Inc. Reports First Quarter Results"
+LONG = "Revenue grew on strong demand in every region of the world. " * 12
+
+
+def test_choose_main_prefers_the_exhibit_with_a_headline():
+    appendix, release = ("Example Supplemental Information First Quarter 2020", LONG), (NEWS, LONG)
+    assert choose_main([appendix, release]) == 1                       # Prologis：财务附录在 EX-99.1，新闻稿在 EX-99.2
+    assert choose_main([release, appendix]) == 0 and choose_main([release, release]) == 0
+    assert choose_main([appendix, (NEWS, "too short")]) == 0           # 正文太短的不换
+    assert choose_main([("", LONG), ("Slides", LONG)]) == 0            # 都没有新闻标题时按编号
+
+
+def cikmap(*rows):
+    return pl.DataFrame([dict(zip(("ticker", "start", "end", "cik"), r)) for r in rows], schema={"ticker": pl.Utf8, "start": pl.Date, "end": pl.Date, "cik": pl.Int64})
+
+
+def index_rows(*rows):
+    return pl.DataFrame([{"accession": a, "cik": c, "form": "8-K", "items": "2.02", "ts_utc": ts, "filing_date": ts.date(), "report_date": None} for a, c, ts in rows], schema=INDEX)
+
+
+def test_assign_tickers_uses_the_event_day():
+    cm = cikmap(("FB", D(2015, 1, 1), D(2020, 6, 8), 1), ("META", D(2020, 6, 9), D(2026, 12, 31), 1),
+                ("GOOG", D(2015, 1, 1), D(2026, 12, 31), 2), ("GOOGL", D(2015, 1, 1), D(2026, 12, 31), 2), ("OLD", D(2015, 1, 1), D(2020, 3, 31), 3))
+    ix = index_rows(("a", 1, T(2020, 6, 8, 12, 0)), ("b", 1, T(2020, 6, 8, 21, 0)), ("c", 2, T(2020, 6, 8, 12, 0)), ("d", 3, T(2020, 4, 3, 12, 0)))
+    got = dict(assign_tickers(ix, cm, CAL, {"GOOG": "GOOGL"}).iter_rows())
+    assert got == {"a": "FB", "b": "META", "c": "GOOGL", "d": "OLD"}    # b 在 6-08 盘后，day0 是 6-09，已换代码
+
+
+def test_build_docs(tmp_path):
+    ix = index_rows(("0001-20-000001", 1, T(2020, 4, 1, 12, 0)), ("0001-20-000002", 1, T(2020, 7, 1, 12, 0)), ("0001-20-000003", 1, T(2020, 10, 1, 12, 0)), ("0001-20-000009", 1, T(2020, 12, 1, 12, 0)))
+    page = lambda title: f"<p><b>{title}</b></p><p>{LONG}</p>".encode()
+    u = lambda a, f: header_url(1, a).rsplit("/", 1)[0] + "/" + f
+    A, B, C = ix["accession"][:3]
+    book = {header_url(1, A): header(docs=(("8-K", 1, "a.htm"), ("EX-99.1", 2, "app.htm"), ("EX-99.2", 3, "news.htm"), ("EX-99.2", 4, "more.htm"))),
+            u(A, "app.htm"): page("Example Supplemental Information"), u(A, "news.htm"): page(NEWS), u(A, "more.htm"): page("Slides"),
+            header_url(1, B): header(docs=(("8-K", 1, "a.htm"), ("EX-99.1", 2, "x.pdf")))}                # B 只有 PDF；C 的清单是 404
+    download(FakeSec(book), ix[:3], tmp_path)
+    docs, heads, quality = build_docs(ix, tmp_path, cikmap(("EX", D(2015, 1, 1), D(2026, 12, 31), 1)), CAL, {})
+    assert dict(docs.schema) == DOCS and docs["doc_id"].to_list() == [f"{A}:EX-99.1", f"{A}:EX-99.2", f"{A}:EX-99.2:2"]
+    assert docs.filter("is_main")["title"].to_list() == [NEWS] and quality.filter("main_switched")["doc_id"].to_list() == [f"{A}:EX-99.2"]
+    assert docs["body_chars"][1] == len(docs["body"][1]) and docs["ticker"].unique().to_list() == ["EX"]
+    assert dict(heads.select("accession", "status").iter_rows()) == {A: "ok", B: "not_html", C: "no_header"}      # 第 4 份还没下载，不出现
+    assert heads["ts_header_et"][0] == T(2026, 11, 2, 16, 30, 23)

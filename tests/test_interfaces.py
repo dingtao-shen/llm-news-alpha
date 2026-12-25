@@ -11,7 +11,7 @@ from filings.schema import DOCS, EVENTS, PRED, TIMINGS, check_schema
 
 def docs_row() -> dict:
     return {"doc_id": "0000320193-26-000024:EX-99.1", "ticker": "AAPL", "cik": 320193, "accession": "0000320193-26-000024", "form": "8-K", "items": "2.02,9.01",
-            "exhibit_type": "EX-99.1", "ts_utc": dt.datetime(2026, 11, 2, 21, 30, 23), "title": "t", "body": "b", "body_chars": 1, "table_chars": 0, "url": "https://x"}
+            "exhibit_type": "EX-99.1", "ts_utc": dt.datetime(2026, 11, 2, 21, 30, 23), "title": "t", "body": "b", "body_chars": 1, "table_chars": 0, "url": "https://x", "is_main": True}
 
 
 def events_row() -> dict:

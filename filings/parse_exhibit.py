@@ -211,6 +211,14 @@ _RUNNING_HEAD = re.compile(r"\bearnings\s+(press\s+)?release\b|\bpage\s+\d+|\bsu
 _DATELINE = re.compile(rf"^.{{0,90}}?\b{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}\b.{{0,40}}?(--?|–|—|/|:|\))", re.I)
 
 
+_ANNOUNCES = re.compile(r"\b(reports?|reported|announces?|announced|delivers?|posts?|achieves?|releases)\b", re.I)
+
+
+def is_headline(title: str) -> bool:
+    """像新闻稿标题："X Reports / Announces … Results"。财务附录和幻灯片的标题不算。"""
+    return _ANNOUNCES.search(title) is not None and _TOPIC.search(title) is not None and _RUNNING_HEAD.search(title) is None
+
+
 def is_paragraph(x: Line) -> bool:
     return len(x.text) >= PARAGRAPH or (len(x.text) >= 100 and _DATELINE.match(x.text) is not None and not x.bold)
 

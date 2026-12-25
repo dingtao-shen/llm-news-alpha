@@ -220,7 +220,7 @@ tests/fixtures/edgar/         # 提交进仓库的真实申报样本
 
 | # | 文件 | 键 | 主要列 |
 | --- | --- | --- | --- |
-| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url |
+| 0 | `docs.parquet` | `doc_id` = `<受理号>:<附件类型>` | ticker、cik、accession、form、items、exhibit_type、`ts_utc`（受理时间）、title、body、body_chars、table_chars、url、is_main |
 | 1 | `events.parquet` | `event_id` = `<ticker>:<day0>` | doc_id、`ts_et`、`day0`、timing（盘前 / 盘中 / 盘后）、fiscal_period_end、is_amendment、is_prelim、late_filing、in_sp500 |
 | 2 | 嵌入分片 | `doc_id` | float16 定长列表，沿用 v1 的分片格式 |
 | 3 | `pred.parquet` | `(datetime = day0, instrument)` | score（文本意外） |
