@@ -1,25 +1,41 @@
-"""接口文件 0：标准新闻表（embed_candidates.parquet）。任何新闻源的解析器都产出这张表，之后的 嵌入 / 对齐 / 过滤 / 聚合 只认它。
+"""接口文件的表结构（docs/plan.md 5.2 节）。模块之间只通过这些文件交互；改结构要同步更新本文件、tests/test_interfaces.py、
+CLAUDE.md 的接口一节和所有读写方。
 
-列（按 news_id 排序，行组 = 嵌入分片大小 5 万）：
-  news_id         str   sha256(norm_url + "\\n" + norm_title)[:24]，见 news/news_id.py
-  ticker          str   成分股表写法（BRK.B）
-  ts_utc          datetime  数据源给的时间（有时刻的为 UTC 瞬时；仅日期的为该日 00:00 占位）
-  has_time        bool  是否有时刻
-  title, body     str   body 为空表示只有标题
-  has_body        bool
-  url             str   原文链接（日期修正、来源拆分用）
-  source          str   发布方域名（benzinga.com / nasdaq.com / …）
-  dataset         str   数据集名（fnspid / alpaca / …）
-  source_file     str   数据集内的文件（可选，FNSPID 为 nasdaq / all_external）
+DOCS（docs.parquet，接口文件 0，键 doc_id，按 doc_id 排序，行组大小 = 嵌入分片大小）：
+  doc_id          str   `<受理号>:<附件类型>`；同一申报内同类型附件重复时末尾加序号
+  ticker          str   day0 当天的成分股代码（BRK.B 写法）；双重股权公司填代表股票，所以一份申报只对应一个 ticker
+  cik             int
+  accession       str   受理号，带连字符
+  form            str   8-K / 8-K/A
+  items           str   申报的 Item 列表，如 "2.02,9.01"
+  exhibit_type    str   EX-99.1 / EX-99 / …
+  ts_utc          datetime  EDGAR 受理时间（acceptanceDateTime，UTC）
+  title, body     str   新闻稿标题；去掉数字表格、前瞻性声明与公司简介之后的叙述正文
+  body_chars      int   叙述正文字符数
+  table_chars     int   被去掉的表格字符数
+  url             str
+
+EVENTS（events.parquet，接口文件 1，键 event_id）：
+  event_id        str   `<ticker>:<day0>`
+  doc_id          str   主文档
+  ticker          str
+  ts_et           datetime  受理时间的美东本地时间（naive）
+  day0            date  事件日：美东 16:00 前且为交易日归当日，否则归下一交易日（filings/align.py）
+  timing          str   TIMINGS 之一：盘前 / 盘中 / 盘后
+  fiscal_period_end date 对应财季的期末日，对不上时为空
+  is_amendment, is_prelim, late_filing, in_sp500  bool
+
+PRED（pred.parquet，接口文件 3，键 (datetime = day0, instrument)）：score = 文本意外。
+接口文件 2 是嵌入分片：doc_id + fixed_size_list<float16, H>，由 text/embed.py 写出。
 """
 import polars as pl
 
-STANDARD_NEWS = {"news_id": pl.Utf8, "ticker": pl.Utf8, "ts_utc": pl.Datetime("us"), "has_time": pl.Boolean, "title": pl.Utf8,
-                 "body": pl.Utf8, "has_body": pl.Boolean, "url": pl.Utf8, "source": pl.Utf8, "dataset": pl.Utf8, "source_file": pl.Utf8}
+DOCS = {"doc_id": pl.Utf8, "ticker": pl.Utf8, "cik": pl.Int64, "accession": pl.Utf8, "form": pl.Utf8, "items": pl.Utf8, "exhibit_type": pl.Utf8,
+        "ts_utc": pl.Datetime("us"), "title": pl.Utf8, "body": pl.Utf8, "body_chars": pl.Int32, "table_chars": pl.Int32, "url": pl.Utf8}
 
-NEWS_CLEAN = {"news_id": pl.Utf8, "ticker": pl.Utf8, "ts_et": pl.Datetime("us"), "time_precision": pl.Utf8, "title": pl.Utf8, "body": pl.Utf8,
-              "has_body": pl.Boolean, "body_chars": pl.Int32, "url": pl.Utf8, "source": pl.Utf8, "dataset": pl.Utf8, "source_file": pl.Utf8,
-              "date_fix": pl.Utf8, "feature_day": pl.Date, "feature_day_1600": pl.Date, "in_sp500": pl.Boolean}
+TIMINGS = ("pre_market", "intraday", "after_hours")
+EVENTS = {"event_id": pl.Utf8, "doc_id": pl.Utf8, "ticker": pl.Utf8, "ts_et": pl.Datetime("us"), "day0": pl.Date, "timing": pl.Utf8,
+          "fiscal_period_end": pl.Date, "is_amendment": pl.Boolean, "is_prelim": pl.Boolean, "late_filing": pl.Boolean, "in_sp500": pl.Boolean}
 
 PRED = {"datetime": pl.Date, "instrument": pl.Utf8, "score": pl.Float64}
 
