@@ -22,8 +22,7 @@ import requests
 DATA = "https://data.sec.gov"
 WWW = "https://www.sec.gov"
 COMPANY_TICKERS = WWW + "/files/company_tickers.json"
-SUBMISSIONS = DATA + "/submissions/CIK{cik:010d}.json"
-SUBMISSIONS_FILE = DATA + "/submissions/{name}"                 # filings.files 里的附加分段
+SUBMISSIONS_FILE = DATA + "/submissions/{name}"                 # CIK##########.json 及其 filings.files 里的附加分段
 SUBMISSIONS_ZIP = WWW + "/Archives/edgar/daily-index/bulkdata/submissions.zip"
 COMPANY_FACTS = DATA + "/api/xbrl/companyfacts/CIK{cik:010d}.json"
 

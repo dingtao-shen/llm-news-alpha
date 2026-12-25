@@ -5,9 +5,12 @@
   2. data/ticker_aliases.yaml（同一公司改名）；
   3. data/cik_overrides.yaml（手工查证，可以只覆盖区间的一段）。
 
-校验（每个 CIK 取一次 EDGAR 的申报历史）：
+校验（用每个 CIK 的完整申报历史）：
   - 申报日期覆盖成分股区间：首份申报不晚于区间起点，末份申报不早于区间终点前 END_SLACK_DAYS 天；
-  - 近期申报里有 10-K 或 10-Q，排除代码已归 ETF 之类的情形；
+  - 区间内按季交了 10-K / 10-Q，至少达到应有份数的 MIN_PERIODIC。只看首末日期不够：代码被别的公司接手时，新公司可能早就在 SEC 注册，
+    只是当时还没上市；
+  - 旧代码被另一家早已上市的公司改名后接手时，上面几条都查不出来（实例：派拉蒙的 PARA 在 2026-10 归了原代码 BNZI 的公司）。
+    所以对来自 SEC 代码表的映射再看两条线索，命中的要人工确认：公司在区间结束之后改过名；区间内的 10-K/10-Q 文件名以别的代码开头；
   - 名称相符：手工映射记录的名称要与 EDGAR 的现用名或曾用名之一对得上。
     前两层没有独立的名称来源，只能把名称列进报告供人工过目，不能算已经核对过。
 另外检查：同一 CIK 同时在池而没有写进 data/share_classes.yaml 的股票；CIK 在区间内变化过、因而需要核对价格归属的代码（data/price_valid_from.yaml）。
@@ -15,7 +18,7 @@
 产出：
   - paths.cik_map：ticker, start, end, cik（可空）, name, source, issues。一个成分股区间可能拆成几行，拼起来恰好等于原区间；
   - results/universe/cik_coverage.md、cik_unmapped.csv、cik_map_review.csv。
-运行：make cik-map（要先有成分股表；有价格 CSV 时报告同时给出"有价格的区间中有 CIK 的比例"）
+运行：make cik-map（要先有成分股表；有价格 CSV 时报告同时给出"有价格的区间中有 CIK 的比例"）。首次运行会下载申报历史批量包。
 """
 from __future__ import annotations
 
@@ -28,14 +31,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+import polars as pl
 import yaml
 
 from common import ROOT, load_paths
 from data.download_prices import load_aliases, load_valid_from, price_spans
-from filings.edgar_client import COMPANY_TICKERS, SUBMISSIONS, SecClient, default_client
+from filings.edgar_client import COMPANY_TICKERS, SecClient, default_client
+from filings.submissions import Read, company_history, open_reader
 
 END_SLACK_DAYS = 100          # 上市公司至少每季度申报一次
-PERIODIC_FORMS = {"10-K", "10-Q", "10-K405", "10-KT", "10-QT", "20-F", "40-F"}
+PERIODIC_FORMS = ("10-K", "10-Q", "10-K405", "10-KT", "10-QT", "20-F", "40-F")
+MIN_PERIODIC = 0.6
 DAY = dt.timedelta(days=1)
 Interval = tuple[str, dt.date, dt.date]          # (ticker, start, end)，两端都含
 
@@ -147,27 +153,40 @@ def names_match(recorded: str, sec_names: Iterable[str]) -> bool:
     return name_key(recorded) in {name_key(n) for n in sec_names}
 
 
-def filing_span(sub: dict) -> tuple[dt.date, dt.date] | None:
-    """申报历史的首末日期：近期申报 + files 里较早的分段。"""
-    f = sub["filings"]
-    days = list(f["recent"]["filingDate"]) + [x[k] for x in f.get("files") or [] for k in ("filingFrom", "filingTo")]
-    return (dt.date.fromisoformat(min(days)), dt.date.fromisoformat(max(days))) if days else None
+def recycled_hints(row: Row, head: dict, periodic: pl.DataFrame) -> list[str]:
+    """旧代码可能已被另一家上市公司接手的线索。periodic：区间内的 10-K / 10-Q。"""
+    out = []
+    renamed = max((x["to"][:10] for x in head.get("formerNames") or [] if x.get("to")), default="")
+    if renamed > row.end.isoformat():
+        out.append(f"check: company was renamed on {renamed}, after the interval ended")
+    prefix = [m[1] for d in periodic["primary_doc"] if (m := re.match(r"([a-z]{1,5})-\d{8}", d or ""))]      # 2019 年起的惯用文件名 <代码>-<期末日>.htm
+    if prefix and len(prefix) >= periodic.height / 2:
+        top, t = max(set(prefix), key=prefix.count), re.sub(r"[^a-z]", "", row.ticker.lower())
+        if not (top.startswith(t[:3]) or t.startswith(top[:3])):
+            out.append(f"check: reports in this period are named {top}-*")
+    return out
 
 
-def check_row(row: Row, sub: dict | None, as_of: dt.date, end_slack_days: int = END_SLACK_DAYS) -> list[str]:
-    if sub is None:
+def check_row(row: Row, head: dict | None, history: pl.DataFrame, as_of: dt.date, slack_days: int = END_SLACK_DAYS) -> list[str]:
+    if head is None:
         return ["no EDGAR submissions for this CIK"]
-    issues, span = [], filing_span(sub)
-    if span is None:
+    if history.is_empty():
         return ["no filings"]
-    if span[0] > row.start:
-        issues.append(f"first filing {span[0]} is after {row.start}")
-    need = min(row.end, as_of) - dt.timedelta(days=end_slack_days)
-    if span[1] < need:
-        issues.append(f"last filing {span[1]} is before {need}")
-    if not PERIODIC_FORMS & set(sub["filings"]["recent"]["form"]):
-        issues.append("no 10-K/10-Q among recent filings")
-    names = [sub["name"], *(x["name"] for x in sub.get("formerNames") or [])]
+    issues, slack = [], dt.timedelta(days=slack_days)
+    first, last = history["filing_date"].min(), history["filing_date"].max()
+    if first > row.start:
+        issues.append(f"first filing {first} is after {row.start}")
+    if last < min(row.end, as_of) - slack:
+        issues.append(f"last filing {last} is before {min(row.end, as_of) - slack}")
+    lo, hi = row.start - slack, min(row.end + slack, as_of)
+    periodic = history.filter(pl.col("form").is_in(PERIODIC_FORMS) & pl.col("filing_date").is_between(lo, hi))
+    n = periodic.height
+    expected = int((hi - lo).days / 91.25)
+    if n < MIN_PERIODIC * expected:
+        issues.append(f"only {n} of about {expected} periodic reports while in the index")
+    if row.source == "sec_table":
+        issues += recycled_hints(row, head, periodic)
+    names = [head["name"], *(x["name"] for x in head.get("formerNames") or [])]
     if row.source == "override" and not names_match(row.name or "", names):
         issues.append(f"name mismatch: EDGAR has {' / '.join(names)}")
     return issues
@@ -256,15 +275,13 @@ def report_md(rows: list[Row], spans: Spans, classes: dict[str, str], valid_from
 
 
 def to_frame(rows: list[Row]):
-    import polars as pl
     return pl.DataFrame({"ticker": [r.ticker for r in rows], "start": [r.start for r in rows], "end": [r.end for r in rows], "cik": [r.cik for r in rows],
                          "name": [r.name for r in rows], "source": [r.source for r in rows], "issues": ["; ".join(r.issues) for r in rows]},
                         schema={"ticker": pl.Utf8, "start": pl.Date, "end": pl.Date, "cik": pl.Int64, "name": pl.Utf8, "source": pl.Utf8, "issues": pl.Utf8})
 
 
-def run(client: SecClient, membership: Path, prices: Path, sec_dir: Path, submissions_dir: Path, out: Path, res: Path, as_of: dt.date,
+def run(client: SecClient, read: Read, membership: Path, prices: Path, sec_dir: Path, out: Path, res: Path, as_of: dt.date,
         refresh: bool = False, tickers: set[str] | None = None) -> list[Row]:
-    import polars as pl
     mem = pl.read_parquet(membership).select("ticker", "start", "end")
     intervals = [r for r in mem.iter_rows() if tickers is None or r[0] in tickers]
     overrides = [o for o in load_overrides() if tickers is None or o.ticker in tickers]
@@ -273,13 +290,10 @@ def run(client: SecClient, membership: Path, prices: Path, sec_dir: Path, submis
         raise RuntimeError("SEC company_tickers.json is missing (404)")
     classes, valid_from = load_share_classes(), load_valid_from()
     rows = build_map(intervals, parse_sec_table(raw), load_aliases(), overrides)
-    subs: dict[int, dict | None] = {}
-    for cik in sorted({r.cik for r in rows if r.cik is not None}):
-        b = client.get(SUBMISSIONS.format(cik=cik), cache=submissions_dir / f"CIK{cik:010d}.json", refresh=refresh)
-        subs[cik] = json.loads(b) if b is not None else None
+    hist = {cik: company_history(read, cik) for cik in sorted({r.cik for r in rows if r.cik is not None})}
     for r in rows:
         if r.cik is not None:
-            r.issues += check_row(r, subs[r.cik], as_of)
+            r.issues += check_row(r, *hist[r.cik], as_of)
     spans = price_spans(prices)
     df = to_frame(rows)
     out.parent.mkdir(parents=True, exist_ok=True); res.mkdir(parents=True, exist_ok=True)
@@ -299,11 +313,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tickers", default=None, help="试跑：逗号分隔")
     ap.add_argument("--out", default=None, help="试跑：映射表与报告写到这个目录（SEC 缓存仍用 paths.yaml 的目录）")
+    ap.add_argument("--api", action="store_true", help="试跑：逐家公司请求申报历史，不下载 1.6 GB 的批量包")
     ap.add_argument("--refresh", action="store_true", help="重新下载 SEC 代码表和申报历史（覆盖缓存）")
     args = ap.parse_args()
     paths = load_paths()
     out = Path(args.out) if args.out else None
-    run(default_client(), Path(paths["raw"]["membership"]), Path(paths["raw"]["prices_csv"]), Path(paths["sec_dir"]), Path(paths["raw"]["edgar"]) / "submissions",
+    client = default_client()
+    run(client, open_reader(client, Path(paths["raw"]["edgar"]), args.api, args.refresh), Path(paths["raw"]["membership"]), Path(paths["raw"]["prices_csv"]), Path(paths["sec_dir"]),
         out / "cik_map.parquet" if out else Path(paths["cik_map"]), out or ROOT / paths["results"] / "universe",
         dt.datetime.now(dt.timezone.utc).date(), args.refresh, set(args.tickers.split(",")) if args.tickers else None)
 

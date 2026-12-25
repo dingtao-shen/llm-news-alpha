@@ -7,9 +7,10 @@ import pytest
 
 import data.cik_map as m
 from data.build_universe import SRC_DIR, build_intervals, load_years, members_on
-from data.cik_map import (Row, build_map, changed_cik, check_row, coverage, filing_span, load_overrides, load_share_classes, names_match, parse_overrides,
+from data.cik_map import (Row, build_map, changed_cik, check_row, coverage, load_overrides, load_share_classes, names_match, parse_overrides,
                           parse_sec_table, representative, resolve, unlisted_share_classes)
 from filings.edgar_client import COMPANY_TICKERS
+from filings.submissions import company_history
 
 D = dt.date
 START, END, AS_OF = D(2015, 1, 1), D(2026, 12, 31), D(2026, 12, 25)
@@ -21,9 +22,18 @@ def ov(**kw):
     return {"cik": 1, "name": "X", "basis": "https://example.invalid", "date": D(2026, 12, 25)} | kw
 
 
-def sub(first, last, name="X Corp", former=(), forms=("8-K", "10-Q"), files=()):
-    return {"name": name, "formerNames": [{"name": n} for n in former],
-            "filings": {"recent": {"filingDate": [last, first], "form": list(forms)}, "files": [{"filingFrom": a, "filingTo": b} for a, b in files]}}
+def columns(rows, doc="x"):
+    """[(form, 日期)] → EDGAR 的列式数组。"""
+    return {"accessionNumber": [f"a{i}" for i in range(len(rows))], "form": [f for f, _ in rows], "items": [""] * len(rows),
+            "acceptanceDateTime": [f"{d}T21:00:00.000Z" for _, d in rows], "filingDate": [str(d) for _, d in rows], "reportDate": [""] * len(rows),
+            "primaryDocument": [f"{doc}-{d:%Y%m%d}.htm" if isinstance(d, D) else "" for _, d in rows]}
+
+
+def sub(first, last, name="X Corp", former=(), periodic=True, doc="x", renamed="2010-01-01"):
+    """一家公司的 submissions：首末各一份 8-K，之间每 91 天一份 10-Q（periodic=False 时没有，像还没上市的注册公司）。"""
+    a, b = D.fromisoformat(first), D.fromisoformat(last)
+    qs = [("10-Q", a + dt.timedelta(days=91 * k)) for k in range(1, (b - a).days // 91 + 1)] if periodic else []
+    return {"name": name, "formerNames": [{"name": n, "to": f"{renamed}T04:00:00.000Z"} for n in former], "filings": {"recent": columns([("8-K", b), *reversed(qs), ("8-K", a)], doc), "files": []}}
 
 
 def test_resolve_order_alias_dot_and_conflict():
@@ -75,14 +85,25 @@ def test_names_match_ignores_form_and_state_but_not_the_company():
     assert not names_match("Dow Chemical Co", ["DOW INC."]) and not names_match("Altera Corp", ["Altair Engineering Inc."])
 
 
-def test_filing_span_uses_older_segments():
-    assert filing_span(sub("2024-01-05", "2026-12-01", files=[("2001-02-03", "2023-12-30")])) == (D(2001, 2, 3), D(2026, 12, 1))
+def history(s):
+    return company_history(lambda name: json.dumps(s).encode(), 1)
+
+
+def test_company_history_joins_older_files():
+    s = sub("2023-01-05", "2026-12-01")
+    s["filings"]["files"] = [{"name": "CIK0000000001-submissions-001.json"}]
+    older = columns([("8-K", "2001-02-03")])
+    head, h = company_history(lambda name: json.dumps(older if "submissions" in name else s).encode(), 1)
+    assert head["name"] == "X Corp" and h["filing_date"].min() == D(2001, 2, 3) and h["ts_utc"][-1] == dt.datetime(2001, 2, 3, 21, 0)
+    with pytest.raises(FileNotFoundError):                                           # 列出的附加文件缺失不能当成没有更早的申报
+        company_history(lambda name: None if "submissions" in name else json.dumps(s).encode(), 1)
+    assert company_history(lambda name: None, 1)[0] is None
 
 
 def test_check_row():
     def issues(row, s):
-        return check_row(row, s, AS_OF)
-    ok = Row("A", START, END, 1, "X", "sec_table")
+        return check_row(row, *history(s), AS_OF)
+    ok = Row("X", START, END, 1, "X", "sec_table")
     assert issues(ok, sub("2005-01-01", "2026-12-01")) == []
     assert issues(ok, sub("2005-01-01", "2026-10-01")) == []                          # 季度申报的正常间隔
     assert "after" in issues(ok, sub("2017-03-01", "2026-12-01"))[0]                  # 代码现在属于后来才上市的公司
@@ -90,8 +111,22 @@ def test_check_row():
     gone = Row("B", START, D(2016, 6, 1), 2, "Old Name Inc", "override")
     assert issues(gone, sub("2005-01-01", "2016-06-10", name="New Name Inc", former=["OLD NAME INC"])) == []
     assert "name mismatch" in issues(gone, sub("2005-01-01", "2016-06-10", name="Other Inc"))[0]
-    assert "10-K/10-Q" in issues(ok, sub("2005-01-01", "2026-12-01", forms=("497K", "N-CSR")))[0]
-    assert issues(ok, None) == ["no EDGAR submissions for this CIK"]
+    # 注册得早、但当时没有上市的公司接手了旧代码：首末日期都覆盖，靠定期报告识别（PARA）
+    para = Row("PARA", D(2022, 2, 17), D(2025, 8, 7), 3, "Parabolic", "sec_table")
+    assert issues(para, sub("2020-09-01", "2026-12-01", periodic=False)) == ["only 0 of about 16 periodic reports while in the index"]
+    assert issues(Row("NEW", D(2026, 12, 21), END, 4, "", "sec_table"), sub("2020-09-01", "2026-12-20", doc="new")) == []      # 刚加入的看加入前一季
+    assert check_row(ok, None, history(sub("2005-01-01", "2026-12-01"))[1], AS_OF) == ["no EDGAR submissions for this CIK"]
+
+
+def test_recycled_code_of_a_company_that_was_already_listed():
+    """派拉蒙的 PARA：现在的持有者 2020 年就上市（代码 BNZI），2026-10 改名后才接手。首末日期和定期报告都正常。"""
+    para = Row("PARA", D(2022, 2, 17), D(2025, 8, 7), 3, "Parabolic", "sec_table")
+    now = sub("2020-10-23", "2026-12-18", "Parabolic Technologies, Inc.", ["Banzai International, Inc."], doc="bnzi", renamed="2026-10-22")
+    assert check_row(para, *history(now), AS_OF) == ["check: company was renamed on 2026-10-22, after the interval ended", "check: reports in this period are named bnzi-*"]
+    old = sub("1995-01-01", "2026-12-18", "Paramount Global", ["ViacomCBS Inc."], doc="para", renamed="2022-02-16")
+    assert check_row(para, *history(old), AS_OF) == []
+    assert check_row(Row("GOOGL", D(2016, 1, 1), END, 4, "", "sec_table"), *history(sub("2015-10-02", "2026-12-18", doc="goog")), AS_OF) == []
+    assert check_row(Row("BRK.B", START, END, 5, "", "sec_table"), *history(sub("2000-01-01", "2026-12-18", doc="brka")), AS_OF) == []
 
 
 def test_representative_only_when_both_are_in_the_pool():
@@ -137,10 +172,10 @@ class FakeSec:
 
 def test_run_end_to_end_with_fake_client(tmp_path, monkeypatch):
     table = {str(i): {"cik_str": c, "ticker": t, "title": n} for i, (t, (c, n)) in enumerate(SEC.items())}
-    book = {COMPANY_TICKERS: json.dumps(table).encode()}
-    for cik, s in {320193: sub("1994-01-26", "2026-12-01", "Apple Inc."), 1326801: sub("2005-01-01", "2026-12-01", "Meta Platforms, Inc.", ["Facebook Inc"]),
-                   1652044: sub("2015-08-10", "2026-12-01", "Alphabet Inc.")}.items():
-        book[m.SUBMISSIONS.format(cik=cik)] = json.dumps(s).encode()
+    book, subs = {COMPANY_TICKERS: json.dumps(table).encode()}, {}
+    for cik, s in {320193: sub("1994-01-26", "2026-12-01", "Apple Inc.", doc="aapl"), 1326801: sub("2005-01-01", "2026-12-01", "Meta Platforms, Inc.", ["Facebook Inc"], doc="meta"),
+                   1652044: sub("2015-08-10", "2026-12-01", "Alphabet Inc.", doc="goog")}.items():
+        subs[f"CIK{cik:010d}.json"] = json.dumps(s).encode()
     pl.DataFrame({"ticker": ["AAPL", "FB", "META", "GOOG", "GOOGL", "GONE"], "start": [START, START, D(2022, 6, 9), START, START, START],
                   "end": [END, D(2022, 6, 8), END, END, END, D(2016, 1, 1)]}).write_parquet(tmp_path / "mem.parquet")
     (tmp_path / "prices").mkdir()
@@ -148,8 +183,8 @@ def test_run_end_to_end_with_fake_client(tmp_path, monkeypatch):
         (tmp_path / "prices" / f"{t}.csv").write_text("date,close\n2015-01-02,1\n2015-12-31,1\n")
     monkeypatch.setattr(m, "load_aliases", lambda: {"FB": "META"})
     client = FakeSec(book)
-    m.run(client, tmp_path / "mem.parquet", tmp_path / "prices", tmp_path / "sec", tmp_path / "subs", tmp_path / "o" / "cik_map.parquet", tmp_path / "res", AS_OF)
-    assert len(client.asked) == 1 + 3                                                # 每个 CIK 只取一次
+    m.run(client, subs.get, tmp_path / "mem.parquet", tmp_path / "prices", tmp_path / "sec", tmp_path / "o" / "cik_map.parquet", tmp_path / "res", AS_OF)
+    assert client.asked == [COMPANY_TICKERS]
     df = pl.read_parquet(tmp_path / "o" / "cik_map.parquet")
     assert df.columns == ["ticker", "start", "end", "cik", "name", "source", "issues"] and len(df) == 6
     got = {r["ticker"]: r for r in df.to_dicts()}
