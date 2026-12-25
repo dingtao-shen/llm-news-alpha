@@ -1,0 +1,65 @@
+[
+ {
+  "model": "minilm",
+  "documents": 33601,
+  "embedded": 33601,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "finbert",
+  "documents": 33601,
+  "embedded": 33601,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20191231",
+  "documents": 16860,
+  "embedded": 16860,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20201231",
+  "documents": 19661,
+  "embedded": 19661,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20211231",
+  "documents": 22449,
+  "embedded": 22449,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20221231",
+  "documents": 25267,
+  "embedded": 25267,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20231231",
+  "documents": 28055,
+  "embedded": 28055,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "chronobert-20241231",
+  "documents": 33601,
+  "embedded": 33601,
+  "missing": 0,
+  "extra": 0
+ },
+ {
+  "model": "llama3_base",
+  "documents": 33601,
+  "embedded": 33601,
+  "missing": 0,
+  "extra": 0
+ }
+]
