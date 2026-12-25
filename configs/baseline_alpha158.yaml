@@ -1,5 +1,6 @@
-# 模块 1 任务 7：Alpha158（无 VWAP，157 个特征）+ LightGBM 基线，单次切分：训练 2015–2018、验证 2019、测试 2020–2023。
-# 年度滚动版本（4 年训练 + 1 年验证 + 1 年测试）在模块 4 用 RollingGen 生成。运行：make qlib-baseline（qrun）。
+# Alpha158（无 VWAP，157 个特征）+ LightGBM 基线，单次切分：训练 2015–2018、验证 2019、测试 2020-01 至 2026-11。
+# 2026-11-30 是价格下载（2026-12 下旬）之前最后一个完整的月份；回测的结束日必须早于日历的最后一天，标签还要之后两天的开盘价。
+# 价格更晚才下载时，把四处 2026 年的日期一起往后改。运行：make qlib-baseline（qrun）。
 qlib_init:
     provider_uri: "/workspace/qlib_data/us_sp500_v2"
     region: us
@@ -16,7 +17,7 @@ benchmark: &benchmark SPY
 experiment_name: baseline_alpha158_lgb
 data_handler_config: &data_handler_config
     start_time: 2015-01-01
-    end_time: 2024-01-31          # 标签 t+2 开盘需要 2024 年 1 月的数据
+    end_time: 2026-12-11          # 标签 t+2 开盘需要 12 月初的数据
     fit_start_time: 2015-01-01    # 标准化等拟合只用训练期
     fit_end_time: 2018-12-31
     instruments: *market
@@ -30,7 +31,7 @@ port_analysis_config: &port_analysis_config
             n_drop: 5
     backtest:
         start_time: 2020-01-01
-        end_time: 2023-12-31
+        end_time: 2026-11-30
         account: 100000000
         benchmark: *benchmark
         exchange_kwargs:
@@ -69,7 +70,7 @@ task:
             segments:
                 train: [2015-01-01, 2018-12-31]
                 valid: [2019-01-01, 2019-12-31]
-                test: [2020-01-01, 2023-12-31]
+                test: [2020-01-01, 2026-11-30]
     record:
         - class: SignalRecord
           module_path: qlib.workflow.record_temp
