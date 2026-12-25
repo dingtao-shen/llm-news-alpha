@@ -12,7 +12,7 @@ BG := bash infra/run_bg.sh
         edgar-index edgar-download edgar-parse events ts-check ingest-report dev-sample \
         labels sue baselines \
         embed-all bow aggregate ridge-all \
-        selection prereg-freeze confirm confirm-secondary
+        selection prereg-freeze confirm confirm-secondary backtest robustness
 
 help:  ## 列出所有目标
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -119,6 +119,13 @@ confirm:  ## [Pod] 确认期只评估主规格一次，判定门 B2；要求 doc
 
 confirm-secondary:  ## [Pod] 其余候选在确认期的次要结果；要先跑完 confirm 并提交动用记录
 	$(PY) -m analysis.confirm --secondary
+
+# ---------------------------------------------------------------- 组合回测（E7，判定门 B 通过后）
+backtest:  ## [Pod] 主规格的多空组合：三个持有期、四档成本、对照组合、alpha、判定门 C
+	$(PY) -m analysis.backtest
+
+robustness:  ## [Pod] 组合稳健性与季度内打乱的安慰剂；要先提交 backtest 的动用记录
+	$(PY) -m analysis.robustness
 
 # ---------------------------------------------------------------- 通用
 test:  ## [Mac/Pod] 单元测试
