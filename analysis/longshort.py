@@ -12,8 +12,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from common.limits import MIN_SIDE
+
 MIN_NAMES = 10
-MIN_SIDE = 5
 COSTS_BPS = [0, 5, 10, 20]
 BASE_COST = 10
 ANN = 252

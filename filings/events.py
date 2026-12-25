@@ -144,10 +144,33 @@ def build_events(docs: pl.DataFrame, periods: pl.DataFrame, membership: pl.DataF
     e = add_in_sp500(e, membership).select([*EVENTS, "role", "cik", "accession", "merged"]).sort("day0", "ticker")
     assert e["event_id"].is_unique().all(), "duplicate event_id: " + ", ".join(e.filter(pl.col("event_id").is_duplicated())["event_id"].head(5))
     check_schema(e, EVENTS, "events")
+    check_point_in_time(e, docs, cal)
     stats |= {"events": len(e), "merged_filings": int(e["merged"].sum()), "official_filings_merged_away": absorbed["official"],
               "official_lost_to_other_role": absorbed["into_other_role"], "amendments": int(e["is_amendment"].sum()), "without_fiscal_period": int(e["fiscal_period_end"].null_count()),
               "roles": dict(e.filter(~pl.col("is_amendment")).group_by("role").len().sort("role").iter_rows()), "in_sp500": int(e["in_sp500"].sum()), "main_sample": len(main_sample(e))}
     return e, stats
+
+
+class LeakError(ValueError):
+    """某个事件用到了公告当时还拿不到的内容。"""
+
+
+def check_point_in_time(events: pl.DataFrame, docs: pl.DataFrame, cal: np.ndarray) -> int:
+    """泄漏断言：每个事件的文档受理于 day0 当天 16:00（美东）之前，并且不早于上一交易日 16:00。
+    直接拿受理时间和收盘时刻比较，不经过 filings/align.py，所以那边写错时这里会报出来。docs：doc_id、ts_utc、form、is_main。返回核对的事件数。"""
+    d = events.select("event_id", "doc_id", "ts_et", "day0", "is_amendment").join(docs.select("doc_id", "ts_utc", "form", "is_main"), on="doc_id", how="left", maintain_order="left")
+    days = cal.astype("datetime64[D]"); day0 = d["day0"].to_numpy().astype("datetime64[D]")
+    i = np.searchsorted(days, day0); found = np.minimum(i, len(days) - 1); prev = days[np.maximum(found - 1, 0)]
+    close = pl.duration(hours=16)
+    d = d.with_columns(to_et(pl.col("ts_utc")).alias("_et"), pl.when(pl.Series(found > 0)).then(pl.Series(prev).cast(pl.Date)).alias("_prev"), pl.Series("_trading", days[found] == day0))
+    problems = {"has no document": pl.col("ts_utc").is_null(), "does not use the main document": ~pl.col("is_main"), "day0 is not a trading day": ~pl.col("_trading"),
+                "ts_et differs from the acceptance time": pl.col("_et") != pl.col("ts_et"), "was accepted at or after 16:00 ET on day0": pl.col("_et") >= pl.col("day0").cast(pl.Datetime("us")) + close,
+                "was accepted before the previous close": pl.col("_et") < pl.col("_prev").cast(pl.Datetime("us")) + close, "is_amendment differs from the form": pl.col("is_amendment") != pl.col("form").str.ends_with("/A")}
+    for what, bad in problems.items():
+        b = d.filter(bad)["event_id"].to_list()
+        if b:
+            raise LeakError(f"{len(b)} of {len(d)} events: {what}, e.g. {b[:3]}")
+    return len(d)
 
 
 def main_sample(events: pl.DataFrame) -> pl.DataFrame:

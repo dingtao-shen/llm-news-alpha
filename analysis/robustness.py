@@ -88,7 +88,7 @@ def report(res: dict, head: str) -> str:
 
 def main() -> None:
     args = arguments(__doc__)
-    paths, commit = load_paths(), prereg.clean_code_commit()
+    paths, commit = load_paths(), prereg.clean_code_commit() if args.period == "full" else prereg.code_state()
     with prereg.refusal_as_message():
         r = start(paths, commit, args.period, args.signal, "robustness", "组合稳健性与安慰剂")
     res = run(r, paths)

@@ -224,7 +224,7 @@ def start(paths: dict, code_commit: str, period: str, signal: str | None, kind: 
 
 
 def head_of(r: Run) -> str:
-    code = f"代码提交 `{r.meta['code_commit'][:10]}`。"
+    code = f"代码提交 {r.meta['code_commit'] if r.access is None else r.meta['code_commit'][:10]}。"
     return f"预注册提交 `{r.access.prereg_commit[:10]}`，{code}" if r.access else f"只用选择期的事件和收益，{code}"
 
 
@@ -251,7 +251,7 @@ def arguments(doc: str) -> argparse.Namespace:
 
 def main() -> None:
     args = arguments(__doc__)
-    paths, commit = load_paths(), prereg.clean_code_commit()
+    paths, commit = load_paths(), prereg.clean_code_commit() if args.period == "full" else prereg.code_state()
     with prereg.refusal_as_message():
         r = start(paths, commit, args.period, args.signal, "backtest", "组合回测，判定门 C")
     res = backtest(r, paths)

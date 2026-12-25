@@ -23,6 +23,7 @@ import numpy as np
 import polars as pl
 
 from common import ROOT, guard, load_paths
+from common.limits import MIN_MONTH
 from common.periods import FIRST_YEAR, TEST_YEARS, agg_name, in_confirmation
 from filings.schema import PRED, check_schema
 from models.aggregate import read_year
@@ -31,7 +32,6 @@ from models.labels import MAIN_LABEL, TARGETS, WINDOWS
 MODELS = ("minilm", "finbert", "chronobert", "llama3_base-pca256", "llama3_base", "tfidf")
 LAMBDA_REL = np.logspace(-3, 4, 15)      # × trace(S)/P
 FIXED_LAMBDA_REL = 10.0
-MIN_MONTH = 20                           # 一个月少于这么多事件就不算 IC
 
 
 # ------------------------------------------------------------------ 样本
@@ -172,12 +172,17 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--model", nargs="+", default=list(MODELS)); ap.add_argument("--text-type", default="head")
     ap.add_argument("--overwrite", action="store_true", help="重算已有的预测（先问用户）")
+    ap.add_argument("--resume", action="store_true", help="跳过已有预测的模型，用于中断后续跑；上游变了要重算时不能用")
     args = ap.parse_args()
     paths = load_paths()
     pred_dir, labels = Path(paths["pred_dir"]), pl.read_parquet(paths["labels"], columns=["datetime", "instrument", *TARGETS])
-    for m in args.model:
+    done = [m for m in args.model if args.resume and (pred_dir / f"{m}__{args.text_type}.parquet").exists()]
+    todo = [m for m in args.model if m not in done]
+    for m in done:
+        print(f"{m}: predictions already there, skipped", flush=True)
+    for m in todo:
         guard(pred_dir / f"{m}__{args.text_type}.parquet", args.overwrite)
-    for m in args.model:
+    for m in todo:
         pred, lead, report = run(m, args.text_type, Path(paths["agg_dir"]), labels)
         save(pred, lead, report, f"{m}__{args.text_type}", pred_dir, ROOT / paths["results"] / "edgar" / "ridge")
 

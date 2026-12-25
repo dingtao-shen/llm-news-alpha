@@ -73,10 +73,11 @@ def aggregate(events: pl.DataFrame, emb_dir: Path, out_dir: Path, last_year: int
 
 
 def main() -> None:
-    from models.pca_export import export
+    from models.pca_export import K_MAX, export
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--model", default=None, help="嵌入目录名，如 finbert、chronobert-20191231"); ap.add_argument("--all", action="store_true")
     ap.add_argument("--text-type", default="head"); ap.add_argument("--overwrite", action="store_true", help="重算已有的产物（先问用户）")
+    ap.add_argument("--resume", action="store_true", help="跳过已完成的模型，用于中断后续跑；上游变了要重算时不能用")
     args = ap.parse_args()
     if bool(args.model) == args.all:
         ap.error("pass either --model or --all")
@@ -84,10 +85,13 @@ def main() -> None:
     emb_root, agg_root, events = Path(paths["emb_dir"]), Path(paths["agg_dir"]), pl.read_parquet(paths["filings"]["events"])
     for name in [job_dir(*j) for j in JOBS] if args.all else [args.model]:
         out = agg_root / name / args.text_type
+        if args.resume and (out / "_meta.json").exists():                 # _meta.json 最后写，有它就是做完了
+            print(f"{name}/{args.text_type}: already there, skipped", flush=True)
+            continue
         guard(out / "_meta.json", args.overwrite)
         s = aggregate(events, emb_root / name / args.text_type, out, chronobert_years(name.split("-")[1])[1] if name.startswith("chronobert-") else None)
         print(f"{name}/{args.text_type}: {s['events']:,} events, {s['hidden']} dimensions, years {min(s['years'])}–{max(s['years'])}", flush=True)
-    if args.all:
+    if args.all and not (args.resume and (agg_root / f"llama3_base-pca{K_MAX}" / args.text_type / "_meta.json").exists()):
         print(export(agg_root, Path(paths["pca_dir"]), "llama3_base", args.text_type, overwrite=args.overwrite))
 
 

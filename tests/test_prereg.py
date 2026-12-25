@@ -45,6 +45,15 @@ def test_the_lock_opens_only_for_a_frozen_committed_file(repo):
     assert a.primary == PRIMARY and a.prereg_commit == a.freeze_commit == head and m["frozen_commit"] == pr.git(root, "rev-parse", "HEAD~1").strip()
 
 
+@pytest.mark.parametrize("name", ["PATHS_FILE", "DATASET"])
+def test_other_data_paths_keep_it_locked(repo, monkeypatch, name):
+    root, commit = repo
+    draft(root); pr.freeze(root); commit()
+    pr.check_lock(root)
+    monkeypatch.setenv(name, "edgar8k_e2e")
+    refuse(root, name)
+
+
 def test_every_use_is_logged_and_must_be_committed_before_the_next(repo):
     root, commit = repo
     draft(root); pr.freeze(root); commit()

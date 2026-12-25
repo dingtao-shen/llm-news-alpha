@@ -4,6 +4,7 @@
 确认期锁：下面任何一条不满足，确认期入口都拒绝运行。
 - docs/prereg.md 存在、已提交、工作区和暂存区没有改动；
 - 已冻结，判定门 B1 通过；
+- 没有用环境变量 PATHS_FILE、DATASET 换掉数据路径；
 - 主规格与时期划分从第一次冻结的那个提交起没有改过，并且与代码里的分段一致。
 每次动用确认期，先在“确认期动用记录”里追加一行再算。文件因此有了改动，提交之后才能做下一次。
 运行：python -m analysis.prereg check | freeze
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
 import subprocess
 from contextlib import contextmanager
@@ -51,6 +53,12 @@ def clean_code_commit(root: Path = ROOT) -> str:
     if dirty:
         raise SystemExit(f"commit the code before this step; uncommitted: {', '.join(x[3:] for x in dirty[:5])}")
     return git(root, "rev-parse", "HEAD").strip()
+
+
+def code_state(root: Path = ROOT) -> str:
+    """只在选择期内试跑时用：允许代码没提交，但输出里要写明。"""
+    head = git(root, "rev-parse", "HEAD").strip()[:10]
+    return f"{head}（有未提交的改动）" if git(root, "status", "--porcelain", "--", *CODE).strip() else head
 
 
 def split(text: str) -> tuple[dict, str]:
@@ -108,6 +116,9 @@ def locked(why: str) -> PermissionError:
 
 
 def check_lock(root: Path = ROOT) -> Access:
+    for v in ("PATHS_FILE", "DATASET"):
+        if os.environ.get(v):
+            raise locked(f"{v} is set; the confirmation period is only evaluated on the paths in paths.yaml")
     p = root / PREREG
     if not p.exists():
         raise locked(f"{PREREG} does not exist")

@@ -16,15 +16,15 @@ import numpy as np
 import polars as pl
 
 from common import ROOT, guard, load_paths
-from common.periods import TEST_YEARS, in_confirmation
+from common.limits import MIN_DF
+from common.periods import FIT_YEARS, TEST_YEARS, in_confirmation
 from models.aggregate import event_keys, write_year
 from models.labels import MAIN_LABEL
-from models.pca_export import FIT_YEARS
 from models.ridge_suffstats import link_check, save
 from text.embed import doc_text
 
 TOKEN = re.compile(r"[A-Za-z]+")
-MAX_FEATURES, MIN_DF, MAX_DF = 5000, 20, 0.5
+MAX_FEATURES, MAX_DF = 5000, 0.5
 
 
 def load_lm(path: Path) -> tuple[set[str], set[str]]:

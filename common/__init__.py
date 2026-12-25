@@ -26,9 +26,9 @@ DATASET_PREFIX = "edgar"      # 防止用 DATASET 把输出指回 v1 的目录�
 
 @lru_cache(maxsize=None)
 def load_paths() -> dict[str, Any]:
-    """读取仓库根目录的 paths.yaml；所有数据路径只从这里来。
+    """读取仓库根目录的 paths.yaml；所有数据路径只从这里来。环境变量 PATHS_FILE 可以换一份（小样本端到端、备份的测试用）。
     路径里的 `{dataset}` 用环境变量 DATASET（默认 paths.yaml 的 dataset 字段）替换：不同数据集的下游产物各自一套目录。"""
-    with open(ROOT / "paths.yaml", encoding="utf-8") as fh:
+    with open(os.environ.get("PATHS_FILE") or ROOT / "paths.yaml", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     dataset = os.environ.get("DATASET") or cfg["dataset"]
     if not dataset.startswith(DATASET_PREFIX):

@@ -24,6 +24,7 @@ import polars as pl
 from analysis.dm_test import nw_tstat
 from analysis.prereg import Access, refusal_as_message
 from common import ROOT, load_paths
+from common.limits import MIN_CLUSTERS, MIN_QUARTER
 from common.periods import CONFIRMATION_START, SELECTION
 from data.sue import attach
 from filings.events import main_sample
@@ -32,7 +33,7 @@ from models.labels import DRIFTS
 BASELINES = ("car01", "sue", "pre_20_2")            # 不含文本的信号
 PERIODS = ("selection", "confirmation", "full")
 NW_LAG = 1                                          # 用户确认：季度序列滞后 1 期，不用 nw_tstat 的日频默认值
-N_GROUPS, MIN_QUARTER, MIN_CLUSTERS = 5, 30, 10     # 一个季度少于 MIN_QUARTER 个事件时不估计、不当断点
+N_GROUPS = 5
 PATH = (-5, 60)
 
 

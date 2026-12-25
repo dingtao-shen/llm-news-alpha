@@ -12,9 +12,9 @@ from pathlib import Path
 import numpy as np
 
 from common import guard, load_paths
+from common.periods import FIT_YEARS
 from models.aggregate import read_year, write_year
 
-FIT_YEARS = (2015, 2018)
 K_MAX = 256
 
 

@@ -9,6 +9,7 @@ TEST_YEARS = tuple(range(2020, 2027))                        # 滚动窗口的�
 
 
 FIRST_YEAR = 2015                                            # 训练从这一年的事件开始
+FIT_YEARS = (2015, 2018)                                     # PCA 与 TF-IDF 词表只在这几年拟合：早于所有验证年和测试年
 CHRONOBERT_LAST = 2024                                       # ChronoBERT 最新一版的知识截止年
 
 
