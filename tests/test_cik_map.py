@@ -9,7 +9,7 @@ import data.cik_map as m
 from data.build_universe import SRC_DIR, build_intervals, load_years, members_on
 from data.cik_map import (Row, build_map, changed_cik, check_row, coverage, filing_span, load_overrides, load_share_classes, names_match, parse_overrides,
                           parse_sec_table, representative, resolve, unlisted_share_classes)
-from filings.edgar_client import COMPANY_TICKERS, default_client
+from filings.edgar_client import COMPANY_TICKERS
 
 D = dt.date
 START, END, AS_OF = D(2015, 1, 1), D(2026, 12, 31), D(2026, 12, 25)
@@ -124,11 +124,6 @@ def test_coverage_counts_whole_intervals_and_overlapping_prices():
 
 def test_committed_overrides_file_is_valid():
     load_overrides()
-
-
-def test_default_client_is_not_available_before_c3():
-    with pytest.raises(NotImplementedError):
-        default_client()
 
 
 class FakeSec:
