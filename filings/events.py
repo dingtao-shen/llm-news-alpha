@@ -55,6 +55,7 @@ class Rules:
     recast: re.Pattern
     official_lead: re.Pattern
     period_title: re.Pattern
+    results_outline: re.Pattern
     period: re.Pattern
     income_statement_in_text: re.Pattern
     balance_sheet_in_text: re.Pattern
@@ -104,6 +105,8 @@ def content_role(title: str, body: str, period_end: dt.date | None, rules: Rules
         return "prelim"
     if not lead and ((not title and rules.notice.search(head[:200])) or (rules.notice.search(title) and table_chars < 500)):
         return "prelim"
+    if len(body) >= 3 * rules.min_body_chars and rules.results_outline.search(f"{title} {head[:500]}"):
+        return "official"
     if before(rules.prelim) and not (lead and not rules.preliminary.search(title)):           # "Raises Outlook; …" 加上业绩导语是正式稿
         need = rules.min_statement_chars if phrase and not before(rules.preliminary) else rules.min_prelim_chars
         return "official" if table_chars >= need else "prelim"

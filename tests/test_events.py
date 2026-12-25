@@ -165,6 +165,13 @@ PLAIN = "Our teams delivered in the first quarter while the industry faced a dif
     ("Supplemental Financial Information", "Table of contents. " + RELEASE, 20000, "official"),
     ("Supplemental Segment Information (Revised)", PLAIN, 20000, "other"),
     ("", "Prior periods have been recast for the new segments in the first quarter. " + PLAIN, 20000, "other"),
+    # 定稿后补的：DLR 的 "announced today"，BAC、TSLA 的整页图片附件只有目录或首页要点
+    ("Table of Contents Third Quarter 2020", "Financial Supplement. " + PLAIN + "Digital Realty (NYSE: DLR) announced today financial results for the third quarter of 2020. " + PLAIN, 46000, "official"),
+    ("Table of Contents Third Quarter 2020", "Financial Supplement. " + PLAIN, 46000, "other"),
+    ("", "1 Q4-21 Financial Highlights1 Q4-21 Business Segment Highlights1,2(A) Consumer Banking Global Markets " + PLAIN * 3, 0, "official"),
+    ("1 2Q26 Financial Highlights3(B) 2Q26 Business Segment Highlights", "• Net income of $3.3 billion " + PLAIN * 3, 0, "official"),
+    ("Q1 2021 Update Exhibit 99.1", "Highlights 03 Financial Summary 04 Operational Summary 06 Outlook 10 Photos 11 Key Metrics 21 Financial Statements 23 Additional Information 29 " + PLAIN * 3, 90, "official"),
+    ("", "Highlights 03 Financial Summary 04 Operational Summary 06 Outlook 10 Financial Statements 23", 0, "other"),                      # 只有目录
     ("(1) Definitions of reported and comparable, as well as reconciliations, are contained elsewhere", PLAIN, 14000, "official"),      # 拿到脚注当标题
 ])
 def test_roles_that_depend_on_the_statements(title, body, tables, role):
