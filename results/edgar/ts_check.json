@@ -1,27 +1,29 @@
 {
   "filings_compared": 25584,
-  "filings_mismatched": 2,
-  "mismatched_accessions": [
-    "0000950170-24-114208",
-    "0000950170-25-005629"
-  ],
+  "filings_mismatched": 0,
+  "mismatched_accessions": [],
   "sample": 200,
   "sample_mismatched": 0,
   "sample_strata": 24,
   "seed": 0,
-  "events": 23514,
-  "events_with_three_days": 22447,
+  "events": 23599,
+  "events_with_three_days": 22532,
   "ar_peak": {
-    "-1": 0.1148,
-    "0": 0.6901,
-    "1": 0.195
+    "-1": 0.1151,
+    "0": 0.6898,
+    "1": 0.1951
   },
   "volume_peak": {
     "-1": 0.0822,
-    "0": 0.8207,
-    "1": 0.0971
+    "0": 0.8208,
+    "1": 0.097
   },
   "late_filers": [
     "SCHW"
-  ]
+  ],
+  "labelled_utc_by_mistake": [
+    "0000950170-24-114208",
+    "0000950170-25-005629"
+  ],
+  "events_mismatched": 0
 }

@@ -1,13 +1,13 @@
 {
-  "events": 23514,
+  "events": 23599,
   "expected": 23951.1,
-  "coverage": 0.98175158159551,
-  "times_ok": false,
-  "ar_peak": 0.6901,
-  "parsed": 0.9902185931785319,
+  "coverage": 0.985300483714912,
+  "times_ok": true,
+  "ar_peak": 0.6898,
+  "parsed": 0.9891520827153693,
   "passed": {
     "coverage": true,
-    "times": false,
+    "times": true,
     "ar_peak": true,
     "parsed": true
   }
