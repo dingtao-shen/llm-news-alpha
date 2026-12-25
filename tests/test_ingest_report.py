@@ -46,10 +46,11 @@ def test_report_and_gate(tmp_path):
     heads = pl.DataFrame([{"accession": a, "cik": 1, "ts_header_et": None, "ex99": "", "status": "ok"} for a in docs["accession"]], schema=HEADERS)
     quality = pl.DataFrame([{"doc_id": i, "accession": a, "is_main": True, "main_switched": False, "boilerplate_chars": 0, "tables": 1, "tables_dropped": 1, "capped": False, "garbled": False}
                             for i, a in docs.select("doc_id", "accession").iter_rows()], schema=QUALITY)
-    ts = {"sample": 8, "sample_mismatched": 0, "filings_compared": 8, "filings_mismatched": 0, "events_with_three_days": 8, "ar_peak": {"-1": .1, "0": .8, "1": .1}, "volume_peak": {"-1": .1, "0": .7, "1": .2}, "late_filers": []}
+    ts = {"sample": 8, "sample_mismatched": 0, "filings_compared": 8, "filings_mismatched": 0, "labelled_utc_by_mistake": [], "events_mismatched": 0, "events_with_three_days": 8, "ar_peak": {"-1": .1, "0": .8, "1": .1}, "volume_peak": {"-1": .1, "0": .7, "1": .2}, "late_filers": []}
     idx = {"item_202_filings": 9, "near_membership": 8, "filings": 8}
     text, g = report(idx, st, ts, heads, docs, quality, events, m, tmp_path, CAL, {})
     assert g["events"] == 8 and g["passed"] == {"coverage": True, "times": True, "ar_peak": True, "parsed": False} and g["parsed"] == 7 / 8        # 一份没有标题
     assert "**不通过**" in text and "B（4）" in text and "| 选择期（2020–2023） | 8 | 3（37.5%） | 4（50.0%） | 1（12.5%） |" in text
     _, g = report(idx, st, ts | {"filings_mismatched": 1, "ar_peak": {"-1": .3, "0": .6, "1": .1}}, heads, docs, quality, events, m, tmp_path, CAL, {})
     assert not g["passed"]["times"] and not g["passed"]["ar_peak"]
+    assert not report(idx, st, ts | {"events_mismatched": 1}, heads, docs, quality, events, m, tmp_path, CAL, {})[1]["passed"]["times"]

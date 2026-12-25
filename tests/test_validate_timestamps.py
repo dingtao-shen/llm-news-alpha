@@ -4,6 +4,7 @@ import datetime as dt
 import numpy as np
 import polars as pl
 
+from filings.sources.edgar8k import correct_times
 from filings.validate_timestamps import compare_times, daily_moves, late_filers, peaks, run, stratified
 
 D, T = dt.date, dt.datetime
@@ -36,7 +37,7 @@ def write_prices(folder, jumps):
 
 
 def events(rows):
-    return pl.DataFrame([{"event_id": f"{t}:{i}", "ticker": t, "day0": CAL[i].astype(dt.date), "in_sp500": True, "is_amendment": False, "is_prelim": False} for t, i in rows])
+    return pl.DataFrame([{"event_id": f"{t}:{i}", "ticker": t, "day0": CAL[i].astype(dt.date), "accession": "a", "ts_et": T(2020, 1, 15, 8, 0), "in_sp500": True, "is_amendment": False, "is_prelim": False} for t, i in rows])
 
 
 def test_peaks_and_late_filers(tmp_path):
@@ -54,4 +55,18 @@ def test_run_writes_results(tmp_path):
     ix = pl.DataFrame({"accession": ["a"], "ts_utc": [T(2020, 1, 15, 13, 0)]}, schema_overrides={"ts_utc": pl.Datetime("us")})
     out = run(ix, pl.DataFrame({"accession": ["a"], "ts_header_et": [T(2020, 1, 15, 8, 0)]}), events([("ON", 10)]), tmp_path / "p", CAL, tmp_path / "res")
     assert out["filings_mismatched"] == out["sample_mismatched"] == 0 and out["ar_peak"]["0"] == 1.0 and out["late_filers"] == []
+    assert out["labelled_utc_by_mistake"] == [] and out["events_mismatched"] == 0
     assert (tmp_path / "res" / "late_filers.csv").read_text().startswith("ticker,") and (tmp_path / "res" / "ts_check.json").exists()
+
+
+def test_eastern_times_labelled_as_utc_are_corrected_and_counted(tmp_path):
+    """贝莱德 2024-10-11：接口写 06:24:41Z，索引页是美东 06:24:41。"""
+    write_prices(tmp_path / "p", {"SPY": {}, "ON": {10: 0.05}})
+    ix = pl.DataFrame({"accession": ["a", "blk", "off"], "ts_utc": [T(2020, 1, 15, 13, 0), T(2024, 10, 11, 6, 24, 41), T(2024, 10, 11, 9, 0)]}, schema_overrides={"ts_utc": pl.Datetime("us")})
+    hd = pl.DataFrame({"accession": ["a", "blk", "off"], "ts_header_et": [T(2020, 1, 15, 8, 0), T(2024, 10, 11, 6, 24, 41), T(2024, 10, 11, 8, 0)]}, schema_overrides={"ts_header_et": pl.Datetime("us")})
+    fixed = correct_times(ix, hd)
+    assert fixed["ts_utc"].to_list() == [T(2020, 1, 15, 13, 0), T(2024, 10, 11, 10, 24, 41), T(2024, 10, 11, 9, 0)] and fixed.schema == ix.schema      # 只改这一种不一致
+    out = run(ix, hd, events([("ON", 10)]), tmp_path / "p", CAL, tmp_path / "res")
+    assert out["labelled_utc_by_mistake"] == ["blk"] and out["filings_mismatched"] == 1 and out["mismatched_accessions"] == ["off"] and out["sample_mismatched"] == 2
+    wrong = events([("ON", 10)]).with_columns(pl.lit(T(2020, 1, 15, 3, 0)).alias("ts_et"))
+    assert run(ix, hd, wrong, tmp_path / "p", CAL, tmp_path / "res")["events_mismatched"] == 1                       # 事件表还在用没改正的时间

@@ -3,6 +3,7 @@
 1. 时区：submissions 的 acceptanceDateTime（UTC）换成美东时间后，应当与申报索引页写的美东受理时间逐秒相同，
    也就是差值恰好等于当天的时区偏移（冬令时 5 小时、夏令时 4 小时）。索引页的时间在下载时已经存下，所以全部申报都核对；
    另按年份 × 冬夏令时分层抽 SAMPLE 份单独列出，对应计划里的 200 份。
+   接口把美东时间标成 UTC 的少数几份由 filings/sources/edgar8k.py 的 correct_times 改正，这里单独计数；事件表用的时间再与索引页核对一次。
 2. 事件日：[−1, +1] 三个交易日里，绝对超额收益（减 SPY）和成交量的峰值落在 d0 的比例。随机为 1/3，判定门要求前者不低于 65%。
    峰值系统性落在 −1 的公司，说明新闻稿在申报之前就已发出，写进 late_filers.csv，由 filings/events.py 标记 late_filing。
    这里只用三天内的绝对收益和成交量，不涉及文本信号和漂移，确认期的事件也可以做。
@@ -19,6 +20,7 @@ import polars as pl
 from common import ROOT, load_paths
 from filings.align import to_et
 from filings.events import main_sample
+from filings.sources.edgar8k import correct_times
 
 SAMPLE, SEED = 200, 0
 LATE_MIN_EVENTS, LATE_MIN_SHARE = 8, 0.5         # 至少这么多个事件、绝对超额收益与成交量的峰值都有这么大比例落在 −1
@@ -69,6 +71,12 @@ def late_filers(pk: pl.DataFrame, min_events: int = LATE_MIN_EVENTS, min_share: 
               .filter((pl.col("events") >= min_events) & (pl.col("ar_peak_before") >= min_share) & (pl.col("volume_peak_before") >= min_share)).sort("ticker"))
 
 
+def event_times(events: pl.DataFrame, headers: pl.DataFrame) -> int:
+    """事件表里受理时间与索引页不同的事件数。"""
+    e = events.select("accession", pl.col("ts_et").dt.truncate("1s")).join(headers.select("accession", "ts_header_et"), on="accession")
+    return int((e["ts_et"] != e["ts_header_et"]).sum())
+
+
 def summary(times: pl.DataFrame, sample: pl.DataFrame, pk: pl.DataFrame, late: pl.DataFrame, n_events: int) -> dict:
     share = lambda c, k: round(float((pk[c] == k).mean()), 4) if len(pk) else None
     return {"filings_compared": len(times), "filings_mismatched": int((~times["ok"]).sum()), "mismatched_accessions": times.filter(~pl.col("ok"))["accession"].head(20).to_list(),
@@ -78,12 +86,14 @@ def summary(times: pl.DataFrame, sample: pl.DataFrame, pk: pl.DataFrame, late: p
 
 
 def run(index: pl.DataFrame, headers: pl.DataFrame, events: pl.DataFrame, prices_dir: Path, cal: np.ndarray, res: Path) -> dict:
-    times = compare_times(index, headers)
-    sample = stratified(times)
+    raw = compare_times(index, headers)
+    sample = stratified(raw)                                   # 抽样核对的是接口原样的时间
+    times = compare_times(correct_times(index, headers), headers)
     main = main_sample(events)
     pk = peaks(main, daily_moves(prices_dir, sorted(main["ticker"].unique())), cal)
     late = late_filers(pk)
-    out = summary(times, sample, pk, late, len(main))
+    out = summary(times, sample, pk, late, len(main)) | {"labelled_utc_by_mistake": raw.filter(pl.col("ts_utc").dt.truncate("1s") == pl.col("ts_header_et"))["accession"].to_list(),
+                                                         "events_mismatched": event_times(events, headers)}
     res.mkdir(parents=True, exist_ok=True)
     late.write_csv(res / "late_filers.csv")
     (res / "ts_check.json").write_text(json.dumps(out, indent=2))

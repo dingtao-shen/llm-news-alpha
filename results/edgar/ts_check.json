@@ -1,0 +1,27 @@
+{
+  "filings_compared": 25584,
+  "filings_mismatched": 2,
+  "mismatched_accessions": [
+    "0000950170-24-114208",
+    "0000950170-25-005629"
+  ],
+  "sample": 200,
+  "sample_mismatched": 0,
+  "sample_strata": 24,
+  "seed": 0,
+  "events": 23514,
+  "events_with_three_days": 22447,
+  "ar_peak": {
+    "-1": 0.1148,
+    "0": 0.6901,
+    "1": 0.195
+  },
+  "volume_peak": {
+    "-1": 0.0822,
+    "0": 0.8207,
+    "1": 0.0971
+  },
+  "late_filers": [
+    "SCHW"
+  ]
+}

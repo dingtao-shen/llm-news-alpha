@@ -21,6 +21,11 @@ def to_et(ts_utc: pl.Expr) -> pl.Expr:
     return ts_utc.dt.replace_time_zone("UTC").dt.convert_time_zone(ET).dt.replace_time_zone(None)
 
 
+def to_utc(ts_et: pl.Expr) -> pl.Expr:
+    """naive 美东本地时间 → naive UTC。"""
+    return ts_et.dt.replace_time_zone(ET, ambiguous="earliest").dt.convert_time_zone("UTC").dt.replace_time_zone(None)
+
+
 def load_calendar_from_prices(csv_path: Path) -> np.ndarray:
     """用 SPY 的交易日作为日历。返回升序 datetime64[D]。"""
     d = pl.read_csv(csv_path, columns=["date"])["date"].str.to_date().unique().sort()

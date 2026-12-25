@@ -34,7 +34,7 @@ import polars as pl
 
 from common import guard, load_paths, ncpu
 from data.cik_map import PERIODIC_FORMS, load_share_classes, representative
-from filings.align import event_days, load_calendar_from_prices, to_et
+from filings.align import event_days, load_calendar_from_prices, to_et, to_utc
 from filings.edgar_client import WWW, EdgarClient, SecClient, SecError
 from filings.filters import MIN_CHARS
 from filings.parse_exhibit import is_headline, is_results_headline, is_results_release, parse
@@ -269,6 +269,14 @@ def assign_tickers(index: pl.DataFrame, cik_map: pl.DataFrame, cal: np.ndarray, 
     return et.select("accession").with_columns(pl.Series("ticker", out, dtype=pl.Utf8))
 
 
+def correct_times(index: pl.DataFrame, heads: pl.DataFrame) -> pl.DataFrame:
+    """submissions 接口偶尔把美东时间直接标成 UTC（贝莱德 2024 年换 CIK 后的两份）：ts_utc 与索引页的美东时间逐秒相同，就按索引页换算。
+    只改这一种；其他不一致留给 make ts-check 报出来。"""
+    h = index.select("accession", pl.col("ts_utc").dt.truncate("1s").alias("_t")).join(heads.select("accession", "ts_header_et"), on="accession")
+    wrong = h.filter(pl.col("_t") == pl.col("ts_header_et")).select("accession", to_utc(pl.col("ts_header_et")).cast(index.schema["ts_utc"]).alias("_utc"))
+    return index.join(wrong, on="accession", how="left", maintain_order="left").with_columns(pl.coalesce("_utc", "ts_utc").alias("ts_utc")).drop("_utc")
+
+
 def build_docs(index: pl.DataFrame, raw_dir: Path, cik_map: pl.DataFrame, cal: np.ndarray, classes: dict[str, str], workers: int = 1
                ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     """返回 (docs, headers, quality)。只处理 index 里有的申报；还没下载的不会出现在 headers 里。"""
@@ -286,6 +294,7 @@ def build_docs(index: pl.DataFrame, raw_dir: Path, cik_map: pl.DataFrame, cal: n
         parts = [parse_shard(f) for f in files]
     heads = pl.concat([h for h, _ in parts] or [pl.DataFrame(schema=HEADERS)]).join(index, on="accession", how="semi").sort("accession")
     rows = pl.concat([r for _, r in parts] or [pl.DataFrame(schema=_PARSED)])
+    index = correct_times(index, heads)
     meta = index.join(assign_tickers(index, cik_map, cal, classes), on="accession")
     docs = (rows.join(meta, on="accession", how="inner").with_columns(pl.col("body").str.len_chars().cast(pl.Int32).alias("body_chars"))
                 .select(list(DOCS)).sort("doc_id"))

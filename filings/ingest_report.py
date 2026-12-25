@@ -77,14 +77,14 @@ def report(index_stats: dict, events_stats: dict, ts: dict, headers: pl.DataFram
     ev = ev.join(price_status(ev, prices_dir, cal), on="event_id").with_columns(segment(pl.col("year")).alias("segment"))
     exp = expected_company_quarters(membership, classes, dt.date(2015, 1, 1), last)
     good = ev.filter((pl.col("title") != "") & pl.col("body").str.strip_chars().str.len_chars().is_between(MIN_CHARS, MAX_CHARS))
-    m = {"events": len(ev), "expected": round(sum(exp.values()), 1), "coverage": len(ev) / sum(exp.values()), "times_ok": ts["sample_mismatched"] == 0 and ts["filings_mismatched"] == 0,
+    m = {"events": len(ev), "expected": round(sum(exp.values()), 1), "coverage": len(ev) / sum(exp.values()), "times_ok": ts["sample_mismatched"] == ts["filings_mismatched"] == ts["events_mismatched"] == 0,
          "ar_peak": ts["ar_peak"]["0"], "parsed": len(good) / max(len(ev), 1)}
     passed = {"coverage": m["coverage"] >= GATE["coverage"], "times": m["times_ok"], "ar_peak": m["ar_peak"] is not None and m["ar_peak"] >= GATE["ar_peak"], "parsed": m["parsed"] >= GATE["parsed"]}
     mark = lambda k: "通过" if passed[k] else "**不通过**"
     L = [f"# EDGAR 接入报告（数据截至 {last}）", "", "## 判定门 A", ""]
     L += table(["指标", "结果", "要求", "结论"], [
         ["事件数 ÷ 应有公司-季度数", f"{m['events']:,} ÷ {m['expected']:,.0f} = {m['coverage']:.1%}", "≥ 90%", mark("coverage")],
-        ["受理时间与索引页一致", f"抽样 {ts['sample']} 份不一致 {ts['sample_mismatched']} 份；全部 {ts['filings_compared']:,} 份不一致 {ts['filings_mismatched']} 份", "抽样全部一致", mark("times")],
+        ["受理时间与索引页一致", f"抽样 {ts['sample']} 份不一致 {ts['sample_mismatched']} 份；全部 {ts['filings_compared']:,} 份里，接口把美东时间标成 UTC 的 {len(ts['labelled_utc_by_mistake'])} 份（已改正），其余不一致 {ts['filings_mismatched']} 份；事件表不一致 {ts['events_mismatched']} 份", "抽样全部一致", mark("times")],
         ["绝对超额收益峰值落在 d0", pct(m["ar_peak"] or 0, 1) if m["ar_peak"] is not None else "无价格", "≥ 65%（随机 33%）", mark("ar_peak")],
         [f"有标题且正文 ≥ {MIN_CHARS} 字符", f"{len(good):,} ÷ {len(ev):,} = {m['parsed']:.1%}", "≥ 97%", mark("parsed")]])
     st = dict(headers["status"].value_counts().iter_rows())

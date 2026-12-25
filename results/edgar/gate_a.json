@@ -1,0 +1,14 @@
+{
+  "events": 23514,
+  "expected": 23951.1,
+  "coverage": 0.98175158159551,
+  "times_ok": false,
+  "ar_peak": 0.6901,
+  "parsed": 0.9902185931785319,
+  "passed": {
+    "coverage": true,
+    "times": false,
+    "ar_peak": true,
+    "parsed": true
+  }
+}
