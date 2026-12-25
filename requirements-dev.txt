@@ -7,6 +7,7 @@ pyarrow
 pyyaml
 scipy          # text/bow_baseline 的稀疏 TF-IDF 矩阵
 scikit-learn   # models/pca_export 的 randomized_svd
+statsmodels    # analysis/event_study 的聚类标准误
 requests       # data/build_universe、filings/edgar_client
 lxml           # filings/parse_exhibit 解析新闻稿 HTML
 pytest

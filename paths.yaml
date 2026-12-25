@@ -37,6 +37,7 @@ filings:
 emb_dir: /workspace/data/{dataset}/emb         # 接口文件 2：按 doc_id 分片的 float16 嵌入
 agg_dir: /workspace/data/{dataset}/agg         # 事件嵌入：<model>/<text_type>/year=YYYY.parquet
 labels: /workspace/data/labels_v2/labels_events_sp500.parquet   # Qlib 算出的事件窗口标签（datetime, instrument）
+sue: /workspace/data/labels_v2/sue.parquet     # 时间序列 SUE（cik, period_end），只作对照
 market_cap: /workspace/data/market_cap_v2/market_cap.parquet    # 近似历史市值：SEC 流通股数 × 收盘价，缺失用 20 日平均成交额代理
 sec_dir: /workspace/data/raw/sec_v2            # SEC companyfacts JSON 缓存、拆股事件
 pred_dir: /workspace/data/{dataset}/preds      # 接口文件 3：pred.parquet（datetime = day0, instrument, score）
