@@ -3,8 +3,9 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from data.fill_prices_archive import (LABEL_DAYS, candidates, convert_archive, drop_before_stitch, extreme_moves, price_gaps, repair_pingpong,
-                                      restrict_to_intervals, trim_trailing_outlier)
+from data.download_prices import LABEL_DAYS, restrict_to_intervals
+from data.fill_prices_archive import (candidates, convert_archive, drop_before_stitch, extreme_moves, price_gaps, repair_pingpong,
+                                      trim_trailing_outlier)
 
 
 def test_candidates():

@@ -1,0 +1,13 @@
+# 同一代码先后属于两家公司、而 Yahoo 的历史只对应其中一家时，这里写明从哪一天起价格属于"该日期之后的那家公司"。
+# 早于这一天的行在下载后删掉：宁可缺价格，也不把别家公司的价格记到成分股名下。
+# data/cik_map.py 的报告会列出 CIK 在成分股区间内变化过的代码，新发现的逐条核对后补进来。
+IR:
+  from: 2020-03-02
+  reason: >-
+    此前的成分股是 Ingersoll-Rand plc（现名 Trane Technologies，代码 TT）；Yahoo 的 IR 从 2017-05-12（Gardner Denver 上市）开始，
+    2017-06 至 2020-02 与 TT 的日收益相关只有 0.51。
+DD:
+  from: 2017-09-01
+  reason: >-
+    此前的成分股是 E. I. du Pont；Yahoo 的 DD 是 DowDuPont（现名 DuPont de Nemours）的历史。
+    2015-05-13 杜邦代理权之争结果公布当天实际下跌 6.8%，Yahoo 的序列只有 -0.4%。

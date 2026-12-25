@@ -34,26 +34,15 @@ import pandas as pd
 import polars as pl
 
 from common import ROOT, load_paths
-from data.download_prices import coverage_report
+from data.download_prices import MIN_ROWS, coverage_report, last_price_dates, load_intervals, price_range, restrict_to_intervals
 
 SOURCE_TAG = "fnspid_full_history"         # 照实记录来源；与 v1 的 sources.json 用同一个值，E1 复制过来的文件能直接识别
-LOOKBACK_DAYS, LABEL_DAYS = 120, 100
 GAP_SINCE, GAP_TOLERANCE_DAYS = dt.date(2024, 1, 1), 7
 STITCHES = [("2020-07-02", "2020-07-06"), ("2020-04-01", "2020-04-02")]
 
 
 def candidates(ticker: str) -> list[str]:
     return list(dict.fromkeys([ticker, ticker.replace(".", "-"), ticker.replace(".", "")]))
-
-
-def restrict_to_intervals(df: pd.DataFrame, intervals: list[tuple[str, str]],
-                          lookback_days: int = LOOKBACK_DAYS, label_days: int = LABEL_DAYS) -> pd.DataFrame:
-    """只保留落在任一成分股区间 [start - lookback, end + label] 内的行（防止同代码的其他公司数据混入）。"""
-    d = pd.to_datetime(df["date"])
-    keep = pd.Series(False, index=df.index)
-    for s, e in intervals:
-        keep |= (d >= pd.Timestamp(s) - pd.Timedelta(days=lookback_days)) & (d <= pd.Timestamp(e) + pd.Timedelta(days=label_days))
-    return df[keep].reset_index(drop=True)
 
 
 def drop_before_stitch(df: pd.DataFrame, max_abs_logret: float = 0.4) -> tuple[pd.DataFrame, str | None]:
@@ -121,15 +110,6 @@ def price_gaps(intervals: list[tuple[str, dt.date, dt.date]], last_price: dict[s
     return sorted(out, key=lambda r: (-r["missing_days"], r["ticker"]))
 
 
-def last_price_dates(prices: Path) -> dict[str, dt.date]:
-    out = {}
-    for p in prices.glob("*.csv"):
-        d = pl.read_csv(p, columns=["date"])["date"]
-        if len(d):
-            out[p.stem] = dt.date.fromisoformat(d.max())
-    return out
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -137,9 +117,9 @@ def main() -> None:
     args = ap.parse_args()
     paths = load_paths()
     prices = Path(paths["raw"]["prices_csv"])
-    start, end = paths["sample"]["prices_start"], paths["sample"]["prices_end"] or dt.date.today().isoformat()
+    start, end = price_range(paths)
     membership = Path(paths["raw"]["membership"])
-    mem = pl.read_parquet(membership)
+    mem, intervals = pl.read_parquet(membership), load_intervals(membership)
     sources_path = prices / "_meta" / "sources.json"
     sources = json.loads(sources_path.read_text()) if sources_path.exists() else {}
     have = {p.stem for p in prices.glob("*.csv")}
@@ -156,9 +136,8 @@ def main() -> None:
             unmatched.append(t); continue
         df = convert_archive(pd.read_csv(io.BytesIO(z.read(names[hit]))), t, start, end)
         df, cut = drop_before_stitch(df)
-        iv = [(str(a), str(b)) for a, b in mem.filter(pl.col("ticker") == t).select("start", "end").rows()]
-        df = trim_trailing_outlier(restrict_to_intervals(df, iv))
-        if len(df) < 20:
+        df = trim_trailing_outlier(restrict_to_intervals(df, intervals[t]))
+        if len(df) < MIN_ROWS:
             unmatched.append(t); continue
         df, repaired = repair_pingpong(df)
         filled[t] = {"zip_name": hit, "rows": len(df), "first": df["date"].iloc[0], "last": df["date"].iloc[-1],
