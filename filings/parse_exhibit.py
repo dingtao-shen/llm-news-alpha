@@ -22,6 +22,7 @@ HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 PARAGRAPH = 200                     # 叙述段落的最短字符数
 MAX_CUT, MAX_ABOUT = 8_000, 3_000   # 一节前瞻性声明 / 公司简介最多切这么多字符，防止后面没有小标题时把正文一起切掉
 NUMERIC_SHARE, MIN_NUMERIC = 0.3, 3
+MAX_TITLE = 450                     # 标题的最长字符数
 MAX_ROW = 300                       # 报表行的最长字符数
 
 _C1 = {i: bytes([i]).decode("cp1252", "ignore") or " " for i in range(0x80, 0xA0)}       # &#146; 之类：编号其实是 cp1252
@@ -58,7 +59,7 @@ def unwrap(raw: bytes) -> str:
     if a:
         b = s.rfind("</TEXT>")
         s = s[a.end(): b if b > a.end() else None]
-    return s
+    return re.sub(r"^\s*<\?xml[^>]*>", "", s)              # 已经解码；留着编码声明 lxml 会拒绝解析（iXBRL 工具生成的附件）
 
 
 # 有的整页图片型附件，隐藏文字存的是字形编号而不是字符：编号 = 字符码 − 29，空格是 \x03（实例：Ford 2018–2019 年的新闻稿）
@@ -165,7 +166,11 @@ class _Reader:
         self.tables += 1
         if is_data_table(cells):
             self.dropped += 1
-            self.table_chars += sum(map(len, cells))
+            prose = [] if any(is_paragraph(x) for x in self.lines) else [c for c in cells if len(c) >= 80 and len(c.split()) >= 10 and not is_number_row(c)]
+            if not any(is_results_release(c, c) for c in prose):     # 没有业绩标题的不留：目录、报表脚注
+                prose = []
+            self.table_chars += sum(map(len, cells)) - sum(map(len, prose))
+            self.lines += [Line(c) for c in prose]             # 首页把标题、要点和关键数字排在同一张表里（U.S. Bancorp）：文字留下
             return
         for tr in el.iter("tr"):
             sub = _Reader()                                    # 一行里只有一个带段落的单元格时保留其分段，否则把各单元格并成一行
@@ -220,8 +225,25 @@ _DATELINE = re.compile(rf"^.{{0,90}}?\b{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}\b.{{0,40
 _ANNOUNCES = re.compile(r"\b(reports?|reported|announces?|announced|delivers?|posts?|achieves?|releases)\b", re.I)
 
 
+_RESULT = re.compile(r"\b(results?|earnings|profits?|income|loss(es)?|sales|revenues?|eps|ffo|quarter|q[1-4]|[1-4]q)\b", re.I)
+_REPORTED = re.compile(r"\btoday\s+(reported|announced|released|posted)\b.{0,160}?\b(results|earnings|net\s+(income|loss))\b", re.I | re.S)
+
+
+def is_results_headline(title: str) -> bool:
+    """业绩标题："Announces Quarterly Dividend" 之类的不算。"""
+    return is_headline(title) and _RESULT.search(title) is not None
+
+
+def is_results_release(title: str, body: str) -> bool:
+    """这份附件本身就是业绩稿：标题是业绩标题，或导语写着 today reported … results。"""
+    return is_results_headline(title) or _REPORTED.search(body[:600]) is not None
+
+
 def is_headline(title: str) -> bool:
     """像新闻稿标题："X Reports / Announces … Results"。财务附录和幻灯片的标题不算。"""
+    title = re.sub(r"^page\s+\d+(\s+of\s+\d+)?\s+", "", title, flags=re.I)
+    if re.match(r"\(?\d{1,2}[).]", title):                     # 脚注
+        return False
     return _ANNOUNCES.search(title) is not None and _TOPIC.search(title) is not None and _RUNNING_HEAD.search(title) is None
 
 
@@ -230,7 +252,14 @@ def is_label(x: Line) -> bool:
     return len(x.text) < PARAGRAPH and _LABEL.fullmatch(x.text) is not None
 
 
+def is_long_title(x: Line) -> bool:
+    """超过 PARAGRAPH 的标题：整行加粗或全大写，像业绩标题，没有电头（TJX、Chubb、Monsanto）。"""
+    return PARAGRAPH <= len(x.text) <= MAX_TITLE and (x.bold or x.text.isupper()) and is_headline(x.text) and _DATELINE.match(x.text) is None
+
+
 def is_paragraph(x: Line) -> bool:
+    if is_long_title(x):
+        return False
     return len(x.text) >= PARAGRAPH or (len(x.text) >= 100 and _DATELINE.match(x.text) is not None and not x.bold)
 
 
@@ -239,7 +268,7 @@ def find_title(lines: list[Line]) -> tuple[str, int]:
     end = next((i for i, x in enumerate(lines) if is_paragraph(x)), len(lines))
     end = min(end, 60)
     cand = [i for i in range(end) if not is_label(lines[i]) and len(lines[i].text.split()) >= 2 and not _BULLET.match(lines[i].text)
-            and not re.search(r"[\d)]\s+(N/M|\$?\s*\(?[\d.,]+\)?%?)$|[-–—]\s+[\d,.()]+$", lines[i].text)]          # 以两个数字结尾的是报表行
+            and not re.search(r"(?<![QqHh])[\d)]\s+(N/M|\$?\s*\(?[\d.,]+\)?%?)$|[-–—]\s+[\d,.()]+$", lines[i].text)]          # 以两个数字结尾的是报表行（"FOR Q2 2026" 不是）
 
     def joined(i: int) -> tuple[int, int]:                     # 被换行拆开的标题：与前后行接起来的范围
         a = b = i
@@ -319,19 +348,29 @@ def drop_boilerplate(lines: list[Line]) -> tuple[list[Line], int, bool]:
     return out, cut, capped
 
 
-_INLINE_TITLE = re.compile(r"(?:^|(?<=\d{4}\s))([A-Z][^•·▪;.]{0,60}?\b(?:Reports?|Announces?|Delivers?|Posts?)\b[^•·▪;]{10,140}?)(?=\s*[•·▪;]|\s[–—-]{1,2}\s|\.\s)")
+_INLINE_VERB = re.compile(r"\b(reports?|announces?|delivers?|posts?|achieves?|provides?)\b", re.I)
+_INLINE_END = re.compile(rf"\s*[•·▪;«■●]|\s[–—-]{{1,2}}\s|\.\s|\s\(?{_MONTH}\s+\d{{1,2}},?\s+\d{{4}}", re.I)
+_PLACE = re.compile(r"(\s\(?(?!(?i:results?|quarter|year|earnings|guidance|outlook|update|call|growth|share|revenues?|sales)\b)[A-Z][\w.]+){1,2},(\s[A-Z][\w.]{0,12},?)?$")
+_COMPANY_START = re.compile(r".*(\d|[|:•·▪]|\.com|\brelease)\s+(?=[A-Z“])", re.I | re.S)
 
 
 def inline_title(x: Line) -> tuple[str, str]:
     """整页图片加隐藏文字的附件，一页只有一行，标题在行内。返回 (标题, 该行剩下的文字)；认不出时标题为空。"""
     text = re.sub(r"^((news|press)(\s+release)?\s+|for\s+immediate\s+release\s+|exhibit\s+99[\d.]*\s+|(\d{1,2}\s+)?(https?://|www\.)\S+\s+)+", "", x.text, flags=re.I)
     head, bullet, tail = text[:250].partition("•")
-    if bullet and 20 <= len(head) <= 220 and _TOPIC.search(head):              # 标题之后就是要点
+    if bullet and 20 <= len(head) <= 220 and _TOPIC.search(head) and not _INLINE_VERB.search(head[120:]):      # 标题之后就是要点
         return head.strip(), "•" + text[len(head) + 1:]
-    m = _INLINE_TITLE.search(text[:400])
-    if m is None or not _TOPIC.search(m[1]):
-        return "", x.text
-    return m[1].strip(), text[m.end():].lstrip(" ;•·▪–—-.")
+    for m in _INLINE_VERB.finditer(text[:700]):
+        a = c.end() if (c := _COMPANY_START.match(text[:m.start()])) else 0           # 公司名从前面最后一个日期、电话或标签之后开始
+        name = text[a:m.start()].strip()
+        if not 2 <= len(name) <= 80 or not name[0].isupper() or re.search(r"[.!?]\s|\b(today|has|that|we|which)\b|^(the\s+)?(corporation|company|firm)$", name, re.I):
+            continue
+        e = _INLINE_END.search(text, m.end() + 15)
+        end = e.start() if e and e.start() - a <= MAX_TITLE else text.rfind(" ", 0, a + 180)
+        title = _PLACE.sub("", text[a:end]).strip(" ,–—-")
+        if end > m.end() and _TOPIC.search(title) and (_RESULT.search(title) or m[0][0].isupper()):
+            return title, text[a + len(title):].lstrip(" ;•·▪–—-.,") if text.startswith(title, a) else text[end:].strip()
+    return "", x.text
 
 
 _COMMON = re.compile(r"\b(the|of|and|to|in|for|a|is|on|by|with|as)\b", re.I)
@@ -343,11 +382,26 @@ def is_garbled(text: str) -> bool:
     return len(words) >= 200 and len(_COMMON.findall(text)) < 0.02 * len(words)
 
 
+def embedded_release(lines: list[Line]) -> tuple[str, int]:
+    """新闻稿前面还有封面、目录或免责声明（房地产信托的补充材料）：找到电头，再从它前面几行里找标题。找不到时返回 ("", 0)。"""
+    for j, x in enumerate(lines[:250]):
+        if len(x.text) >= 100 and _DATELINE.match(x.text) and _REPORTED.search(x.text[:600]):
+            near = max(0, j - 15)
+            after = next((i + 1 for i in range(j - 1, near - 1, -1) if is_paragraph(lines[i])), near)          # 免责声明之后的标题；没有再看整个范围
+            for a in (after, near):
+                title, start = find_title(lines[a:j + 1])
+                if is_results_headline(title):
+                    return title, a + start
+    return "", 0
+
+
 def parse(raw: bytes) -> Parsed:
     r = read_lines(raw)
     if is_garbled(" ".join(x.text for x in r.lines)):
         return Parsed("", "", r.table_chars, 0, r.tables, r.dropped, garbled=True)
     title, start = find_title(r.lines)
+    if not is_headline(title) and (inner := embedded_release(r.lines))[0]:
+        title, start = inner
     rest = r.lines[start:]
     if not title and rest and is_paragraph(rest[0]):
         title, left = inline_title(rest[0])

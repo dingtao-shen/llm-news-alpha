@@ -1,8 +1,9 @@
-"""docs.parquet → events.parquet（接口文件 1）。规则在 configs/event_rules.yaml，只用受理时间、标题和正文，不看收益。
+"""docs.parquet → events.parquet（接口文件 1）。规则在 configs/event_rules.yaml，只用受理时间、标题、正文和财务表格的大小，不看收益。
 
   1. 每份申报取主文档；受理时间（美东）→ 事件日 day0（filings/align.py）；日历之外的剔除并计数。
   2. 时段：受理日当天归当日且早于 9:30 为盘前，9:30–16:00 为盘中，其余（16:00 起、周末、节假日）为盘后。
   3. 合并：同一公司的 8-K，事件日相差不超过 merge_days 个交易日的归成一个事件，取最早的一份。
+     正式稿不并进更早的非正式稿（业绩发布前一两天换 CEO、出售业务的 8-K）：同一事件日时取代它，否则另立一个事件。
   4. 8-K/A 只标记 is_amendment，不参加合并，不占正式稿的位置；与原稿同一事件日时不单列。
   5. 财季：事件日之前最近的一个 10-Q / 10-K 期末日（申报历史里的 reportDate）。
   6. role：official（该财季第一份正式业绩稿）、prelim（预告或月度数据）、other（不是业绩稿，如重述附表）、repeat（该财季已有正式稿）。
@@ -25,11 +26,12 @@ import yaml
 
 from common import load_paths
 from filings.align import event_days, load_calendar_from_prices, to_et
-from filings.parse_exhibit import is_headline
+from filings.parse_exhibit import is_headline, is_results_headline
 from filings.schema import EVENTS, check_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 OPEN = dt.time(9, 30)
+FOOTNOTE = re.compile(r"\(?\d{1,2}[).]")
 MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
 
 
@@ -38,11 +40,25 @@ class Rules:
     merge_days: int
     max_period_lag_days: int
     body_head_chars: int
-    prelim_title: re.Pattern
+    min_statement_chars: int
+    min_prelim_chars: int
+    min_body_chars: int
+    ignore_in_title: re.Pattern
+    results_phrase: re.Pattern
+    notice: re.Pattern
+    month_data: re.Pattern
+    preliminary: re.Pattern
+    prelim: re.Pattern
+    side_topic: re.Pattern
+    supplement: re.Pattern
+    transcript: re.Pattern
+    recast: re.Pattern
     official_lead: re.Pattern
-    prelim_title_weak: re.Pattern
-    official_title: re.Pattern
-    official_period_title: re.Pattern
+    period_title: re.Pattern
+    period: re.Pattern
+    income_statement_in_text: re.Pattern
+    balance_sheet_in_text: re.Pattern
+    cash_flow_in_text: re.Pattern
     official_body: re.Pattern
     not_official_body: re.Pattern
 
@@ -66,31 +82,71 @@ def timing(ts_et: dt.datetime, day0: dt.date) -> str:
     return "pre_market" if ts_et.time() < OPEN else "intraday"
 
 
-def merge(days: list[int], window: int) -> list[bool]:
-    """days：同一公司各申报事件日的交易日序号，按受理时间排好。返回是否保留；窗口从每个事件的第一份算起，不连锁。"""
-    keep, anchor = [], None
-    for d in days:
-        first = anchor is None or d - anchor > window
-        keep.append(first)
-        anchor = d if first else anchor
-    return keep
+def has_statements(body: str, table_chars: int, rules: Rules) -> bool:
+    """附有财务报表：去掉的财务表格够大；整页一行的附件没有表格，改看正文里有没有三张报表的名称。"""
+    if table_chars >= rules.min_statement_chars:
+        return True
+    return table_chars < 500 and len(body) >= 10_000 and all(p.search(body) for p in (rules.income_statement_in_text, rules.balance_sheet_in_text, rules.cash_flow_in_text))
 
 
-def content_role(title: str, body: str, period_end: dt.date | None, rules: Rules) -> str:
+def content_role(title: str, body: str, period_end: dt.date | None, rules: Rules, table_chars: int = 0) -> str:
     """只看这份申报自己：official、prelim 或 other。"""
+    title = "" if FOOTNOTE.match(title) else rules.ignore_in_title.sub(" ", title)          # 找不到标题时可能拿到脚注
+    head, full = " ".join(body[: rules.body_head_chars].split()), has_statements(body, table_chars, rules)
     month = MONTHS[period_end.month - 1] if period_end else None
     # 按月公布业绩的公司（Progressive）：季末那个月的 "Reports March Results" 就是季报
-    quarter_month = month is not None and re.search(rf"\b{month}\b.{{0,12}}\b(results|earnings)\b", title, re.I) is not None
-    head = body[: rules.body_head_chars]
-    if rules.prelim_title.search(title):
-        return "prelim"
-    if rules.official_lead.search(head):
+    if month and is_headline(title) and re.search(rf"\b{month}\b.{{0,12}}\b(results|earnings)\b", title, re.I):
         return "official"
-    if rules.prelim_title_weak.search(title) and not quarter_month:
+    phrase, headline = rules.results_phrase.search(title), is_results_headline(title)
+    lead = rules.official_lead.search(head) is not None
+    before = lambda p: (m := p.search(title)) is not None and (phrase is None or m.start() < phrase.end())
+    if rules.month_data.search(title) or (before(rules.notice) and not (phrase and headline and table_chars >= rules.min_prelim_chars)):
         return "prelim"
-    if (is_headline(title) and rules.official_title.search(title)) or rules.official_period_title.search(title):
+    if not lead and ((not title and rules.notice.search(head[:200])) or (rules.notice.search(title) and table_chars < 500)):
+        return "prelim"
+    if before(rules.prelim) and not (lead and not rules.preliminary.search(title)):           # "Raises Outlook; …" 加上业绩导语是正式稿
+        need = rules.min_statement_chars if phrase and not before(rules.preliminary) else rules.min_prelim_chars
+        return "official" if table_chars >= need else "prelim"
+    if before(rules.side_topic) and not full and not (lead and headline):
+        # "Completes Time Warner Acquisition; …; Reports Second-Quarter Results"：后面的分句单独看
+        rest = title.partition(";")[2].strip()
+        return "official" if rest and content_role(rest, "", None, rules) == "official" else "other"
+    if headline and (phrase or rules.period.search(head) or (full and rules.period.search(body))):
+        return "official"
+    if (lead or rules.period_title.search(title)) and not rules.supplement.search(title):
+        return "official"
+    if rules.supplement.search(title) or rules.recast.search(head) or rules.transcript.search(title + " " + head[:400]):
+        return "official" if full and rules.official_lead.search(body) else "other"
+    if not phrase and rules.not_official_body.search(head):                                    # 投资者更新：谈指引又没有业绩标题，要有完整的表
+        full = full and not 500 <= table_chars < rules.min_prelim_chars
+    if full and len(body) >= rules.min_body_chars and rules.period.search(f"{title} {body if phrase or table_chars >= rules.min_prelim_chars else head}"):
         return "official"
     return "official" if rules.official_body.search(head) and not rules.not_official_body.search(head) else "other"
+
+
+def group(filings: list[dict], window: int) -> tuple[list[dict], dict[str, int]]:
+    """filings：同一公司的申报（不含修订稿），按受理时间排好，带 pos（事件日的交易日序号）、role、fiscal_period_end。
+    返回 (事件, 计数)。窗口从每个事件的第一份算起，不连锁；每份申报的去留只取决于它自己和更早的申报，
+    只有一个例外：同一事件日里后到的正式稿取代先到的非正式稿，两份都在当天收盘前受理。"""
+    events, seen, n = [], set(), {"official_merged": 0, "replaced": 0}
+    for r in filings:
+        official = r["role"] == "official"
+        first = official and (r["fiscal_period_end"] is None or r["fiscal_period_end"] not in seen)          # 该财季的第一份正式稿
+        last = events[-1] if events else None
+        if last is not None and r["pos"] - last["pos"] <= window and (last["role"] == "official" or not first):
+            last["merged"] += 1
+            n["official_merged"] += official
+            continue
+        if official and not first:
+            r["role"] = "repeat"
+        if first and r["fiscal_period_end"] is not None:
+            seen.add(r["fiscal_period_end"])
+        if last is not None and r["pos"] == last["pos"]:
+            r["merged"] = last["merged"] + 1
+            events[-1] = r; n["replaced"] += 1
+        else:
+            events.append(r)
+    return events, n
 
 
 def fiscal_period(day: dt.date, ends: list[dt.date], max_lag: int) -> dt.date | None:
@@ -108,27 +164,15 @@ def build_events(docs: pl.DataFrame, periods: pl.DataFrame, membership: pl.DataF
     pos = {day: i for i, day in enumerate(cal.astype("datetime64[D]").astype(object))}
 
     rows: list[dict] = []
-    absorbed = {"official": 0, "into_other_role": 0}
+    counts = {"official_merged": 0, "replaced": 0}
     for (cik,), g in d.group_by("cik", maintain_order=True):
         rs = list(g.iter_rows(named=True))
         for r in rs:
             r["fiscal_period_end"] = fiscal_period(r["day0"], ends.get(cik, []), rules.max_period_lag_days)
-            r["is_amendment"], r["merged"] = r["form"].endswith("/A"), 0
-            r["role"] = content_role(r["title"], r["body"], r["fiscal_period_end"], rules)
-        first = [r for r in rs if not r["is_amendment"]]
-        events, seen = [], set()
-        for r, keep in zip(first, merge([pos[r["day0"]] for r in first], rules.merge_days)):
-            if not keep:
-                events[-1]["merged"] += 1
-                if r["role"] == "official":
-                    absorbed["official"] += 1
-                    absorbed["into_other_role"] += events[-1]["role"] in ("prelim", "other")
-                continue
-            if r["role"] == "official" and r["fiscal_period_end"] is not None:
-                if r["fiscal_period_end"] in seen:
-                    r["role"] = "repeat"
-                seen.add(r["fiscal_period_end"])
-            events.append(r)
+            r["is_amendment"], r["merged"], r["pos"] = r["form"].endswith("/A"), 0, pos[r["day0"]]
+            r["role"] = content_role(r["title"], r["body"], r["fiscal_period_end"], rules, r["table_chars"])
+        events, n = group([r for r in rs if not r["is_amendment"]], rules.merge_days)
+        counts = {k: v + n[k] for k, v in counts.items()}
         taken = {(r["ticker"], r["day0"]) for r in events}
         for r in rs:
             if r["is_amendment"] and (r["ticker"], r["day0"]) not in taken:
@@ -145,8 +189,8 @@ def build_events(docs: pl.DataFrame, periods: pl.DataFrame, membership: pl.DataF
     assert e["event_id"].is_unique().all(), "duplicate event_id: " + ", ".join(e.filter(pl.col("event_id").is_duplicated())["event_id"].head(5))
     check_schema(e, EVENTS, "events")
     check_point_in_time(e, docs, cal)
-    stats |= {"events": len(e), "merged_filings": int(e["merged"].sum()), "official_filings_merged_away": absorbed["official"],
-              "official_lost_to_other_role": absorbed["into_other_role"], "amendments": int(e["is_amendment"].sum()), "without_fiscal_period": int(e["fiscal_period_end"].null_count()),
+    stats |= {"events": len(e), "merged_filings": int(e["merged"].sum()), "official_filings_merged_away": counts["official_merged"],
+              "same_day_replaced_by_official": counts["replaced"], "amendments": int(e["is_amendment"].sum()), "without_fiscal_period": int(e["fiscal_period_end"].null_count()),
               "roles": dict(e.filter(~pl.col("is_amendment")).group_by("role").len().sort("role").iter_rows()), "in_sp500": int(e["in_sp500"].sum()), "main_sample": len(main_sample(e))}
     return e, stats
 

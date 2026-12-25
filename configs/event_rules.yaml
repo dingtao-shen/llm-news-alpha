@@ -1,28 +1,49 @@
-# 事件表规则（filings/events.py）。只看申报的受理时间、标题和正文，不看任何收益。
+# 事件表规则（filings/events.py）。只看申报的受理时间、标题、正文和去掉的财务表格的字符数，不看任何收益。
 # E2 在全量数据上抽查后定稿并提交，之后不再改（docs/plan.md 第 7 节 E2）。
-merge_days: 3              # 同一公司两份 2.02 的事件日相差不超过这么多个交易日时合并，取最早的一份
+merge_days: 3              # 同一公司两份 2.02 的事件日相差不超过这么多个交易日时合并，取最早的一份；正式稿不会并进更早的非正式稿
 max_period_lag_days: 125   # 事件日离最近一个财季期末超过这么多天就不对财季（Costco 的四季度有 16–17 周）
-body_head_chars: 1500      # 只看正文开头这么多字符
+body_head_chars: 1500      # 导语和正文开头：只看这么多字符
+min_statement_chars: 2500  # 去掉的财务表格不少于这么多字符，算附有财务报表
+min_prelim_chars: 4000     # 标题写着 preliminary / estimated，或只谈指引时，要有这么多才算正式稿（预告附的简表多在 2,500–3,800）
 
-# 一份申报的角色按下面的顺序判断，先匹配的算（都不分大小写）。
-# 1. 标题明说是预告、月度运营数据或会议通知 → prelim
-prelim_title:
-  - '\bpreliminary\b'
-  - '\bpre-?announce'
+# 判断一份申报是不是正式业绩稿，都不分大小写。顺序见 filings/events.py 的 content_role；"之前"指在标题里出现得比业绩短语的结尾早。
+# 正文开头写着业绩导语（official_lead）时，第 2 条只看 preliminary 一类字样，不因为标题提到指引就排除；第 3 条不排除本身是业绩标题的。
+# 先从标题里去掉这些字样："better-than-expected results"、"results above guidance" 是正式稿
+ignore_in_title: '\b(better|higher|stronger|greater|lower|less)[- ]than[- ](expected|anticipated)\b|\b(in line with|exceeds?|exceeded|exceeding|above|ahead of|beats?|tops?|outperforms?)\b[^;.]{0,60}?\b(expectations|estimates|guidance|outlook)\b'
+# 业绩短语：季度或财年加业绩用词（次序不限）；"reports … results"；只写了"reports first quarter 2024"
+results_phrase:
+  - '\b(quarter(s|ly)?|q[1-4]|[1-4]q(\d\d)?|full[- ]year|half[- ]year|fiscal( year)?|year[- ]end|year[- ]to[- ]date|(three|six|nine|twelve)[- ]months?|annual|fy ?(20)?\d\d|20[12]\d)\b[^;]{0,120}?\b(results?|earnings|profits?|net (income|loss)|income|loss|eps|revenues?|sales|ffo|bookings|performance|financial highlights|business update)\b(?! (growth )?(outlook|guidance|forecasts?|targets?|expectations|estimates))'
+  - '\b(results?|earnings|profits?|net (income|loss)|income|eps|revenues?|sales|ffo|bookings)\b[^;]{0,120}?\b(quarter(ly)?|q[1-4]|[1-4]q(\d\d)?|full[- ]year|fiscal|(three|six|nine|twelve)[- ]months?|fy ?(20)?\d\d|20[12]\d)\b'
+  - '\b(reports?|reported|announces?|announced|delivers?|posts?)\b[^;]{0,60}?\b(results|earnings)\b'
+  - '\b(reports?|announces?)\b[^;]{0,40}?\bquarter( and (full[- ]year|fiscal( year)?))?( 20\d\d)?$'
+# 1. 业绩短语之前有会议通知、客运量、产量快报、延期公告，或标题是某个月的数据 → prelim
+notice:
   - '\btraffic\b'
   - '\bmonthly\b'
-  - '\binvestor update\b'
-  - '\b(webcast|conference call)\b|\bto (hold|host|release|report|announce|present)\b'
-# 2. 导语写明"today announced its third-quarter … results" → official
-official_lead: '\btoday\s+(announced|reported|released|posted)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect).){0,120}?\b((first|second|third|fourth)[- ](fiscal )?quarter|full[- ]year|fiscal)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect).){0,60}?\b(results|earnings|net (income|loss))\b'
-# 3. 标题只谈预期、指引或某个月的数据 → prelim
-prelim_title_weak:
-  - '\b(expects?|expected|anticipates?|estimated|estimates)\b'
-  - '^(?!.*\b(reports?|reported|announces?|announced|delivers?|posts?)\b.{0,80}\b(results|earnings|profit|loss|income|sales|revenues?|quarter)\b).*\b(guidance|outlook|forecast)\b'
-  - '^(?!.*\bquarter).*\b(january|february|march|april|may|june|july|august|september|october|november|december)\b.{0,12}\b(sales|revenues?|results|performance|metrics|operating|operational)\b'
-# 4. 标题像"X Reports … Results"且匹配这一条，或写明了哪个季度的业绩（微软："Cloud Powers Third Quarter Results"）→ official
-official_title: '\b(results|earnings|profit|loss|income|sales|revenues?|eps|quarter|q[1-4]|[1-4]q)\b'
-official_period_title: '\b(quarter(ly)?|q[1-4]|[1-4]q|full[- ]year|fiscal|year[- ]end)\b.*\b(results|earnings|profit)\b'
-# 5. 标题判断不了：正文开头提到某季业绩，且没有指引、预告类的词 → official；其余 → other
+  - '\b(webcast|conference call|earnings call)\b|\bto (hold|host|release|report|announce|present|webcast|discuss)\b|(?<!to-)(?<!to )\bdates?\b|\b(schedules?|scheduled|timing)\b.{0,40}\b(results|earnings|release|webcast|call)\b'
+  - '\binvestor (relations )?update\b'
+  - '\bproduction (and|&) deliver|\b(operational|operations|production|trading|volume) (update|statistics|metrics)\b|\b(vehicle|operating) (deliveries|statistics)\b'
+  - '\b(delays?|postpones?|reschedules?)\b|\bresults update\b|\bearnings considerations\b|\bresults of (an? |the )?(audit|independent|internal|special)\b'
+month_data: '^(?!.*\b(quarter|q[1-4]|[1-4]q|(three|six|nine|twelve)[- ]months?)\b).*(\breports? (january|february|march|april|may|june|july|august|september|october|november|december) 20\d\d$|\b(january|february|march|april|may|june|july|august|september|october|november|december)\b.{0,12}\b(sales|revenues?|results|performance|metrics|operating|operational)\b)'
+# 2. 业绩短语之前有这些字样：附有完整财务报表的是正式稿（Juniper、Hess、Murphy Oil 的正式稿都写 preliminary 或 estimated），否则 → prelim
+preliminary: '\b(preliminary|pre-?announce\w*|estimated?|estimates|previews?|selected)\b'
+prelim: '\b(preliminary|pre-?announce\w*|estimated?|estimates|previews?|expects?|expected|anticipates?|anticipated|projects|guidance|outlook|forecasts?|selected|range|(comparable|same)[- ](store |restaurant )?sales)\b'
+# 3. 业绩短语之前有别的主题，又没有财务报表 → other
+side_topic: '\b(acqui\w+|merger|agreements?|divest\w*|sale of|sells?|selling|separat\w+|spin\w*|transactions?|dividends?|repurchase|offering|appoint\w*|transition|leadership|ceo|cfo|impairments?|charges?|catastrophe|reserves?|arbitration|settlement|restructuring|liquidity|covid\S*)\b'
+# 5. 补充材料、重述、会议记录：标题不是业绩标题时才看。整份附件里有业绩稿的导语才算正式稿（房地产信托把新闻稿放在补充材料里）
+supplement: '^(?!.*\bearnings (release|commentary)\b).*\b(supplement(al|ary)?|statistical|historical|recast|revised|restated|reclassif\w+|realign\w*|pro ?forma|segment (information|results|data|reporting|realignment)|reconciliations?|(consolidated|condensed) (financial )?statements?|transcript|presentation|prepared remarks|table of contents|independent registered public accounting firm)\b'
+transcript: '\b(streetevents|(conference )?call participants|corporate participants|this is conference #|held a conference call|earnings conference call|welcome to .{0,80}\bcall|moving to the next slide)\b'
+recast: '\b(recast|reclassif\w+|resegment\w*|segmentation changes?|realign\w*|restated?|previously reported|have been revised|supplement(al)? data|historical .{0,40}\b(segment|financial|information|results|transactions))\b'
+# 4. 标题是业绩标题；或标题只有季度和业绩两样（"FIRST-QUARTER 2018 EARNINGS"、"AT&T Second-Quarter Results Demonstrate …"）→ official
+period_title: '^(?!.*\b(preliminary|schedules?|provides update|guidance)\b).{0,60}\b(quarter(ly)?|q[1-4]|[1-4]q|full[- ]year|fiscal|year[- ]end)\b.*\b(results|earnings|profit|net income|net loss|eps)\b'
+# 4. 导语："today announced its third-quarter … results" → official
+official_lead: '\b(today|has|have)\s+(\w+\s+)?(announced|reported|released|posted)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,160}?(\b((first|second|third|fourth)[- ](fiscal )?quarter|full[- ]year|fiscal|quarter(ly)?|(three|six|nine|twelve) months)\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,80}?\b(results|earnings|net (income|loss))\b|\b(results|earnings|net (income|loss)) (per (diluted )?share )?(for|of) (?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,60}?\b(quarter|year|months|weeks)\b)|\b(today|company) reported (financial |operating )?(results|earnings) (per share )?for the\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,60}?\b(quarter|year|months|weeks)\b|\breports? (first|second|third|fourth)[- ](fiscal )?quarter (revenue|net income|net loss|results|earnings) of\b|\btoday\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,60}?\breported (financial |its )?results for the\b(?:(?!\bpreliminary\b|\bwill\b|\bexpect|\bimpact).){0,40}?\bquarter\b|\breported (first|second|third|fourth)[- ](fiscal )?quarter( and full[- ]year)?( 20\d\d)? (financial )?results\b'
+# 6. 没有常规标题的业绩稿（致股东信、"Q1 2021 Update"、直接列要点的正文）：附有完整财务报表，并写明是哪个财季 → official
+period: '\b((first|second|third|fourth)[- ](fiscal )?quarters?|q[1-4]|[1-4]q(\d\d)?|(quarters?|years?|months) ended|fy ?(20)?\d\d)\b'
+income_statement_in_text: '\b(statements? of (consolidated )?(income|operations|earnings)|income statements?)\b'      # 整页一行的附件没有表格，看报表名称
+balance_sheet_in_text: '\b(balance sheets?|statements? of (consolidated )?financial (position|condition))\b'
+cash_flow_in_text: '\bstatements? of (consolidated )?cash flows?\b'
+min_body_chars: 1000       # 只有几张表、没有叙述的不算
+# 7. 没有报表：正文开头提到某季业绩，且没有指引、预告类的词（Berkshire）→ official；其余 → other
 official_body: '\b(reported|announced|summarized|summary financial data|results for)\b.{0,200}\b((first|second|third|fourth)[- ](fiscal )?quarters?|(quarters?|years?|three months|months) ended)\b'
 not_official_body: '\b(preliminary|outlook|guidance|expects?|anticipates?|webcast|will (hold|host|release|report|announce))\b'

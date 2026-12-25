@@ -94,7 +94,7 @@ def report(index_stats: dict, events_stats: dict, ts: dict, headers: pl.DataFram
         ["去掉联合申报的重复", f"{index_stats['filings']:,}"], ["已下载", f"{len(headers):,}"], ["有 EX-99 类 HTML 附件", f"{st.get('ok', 0):,}"],
         ["　没有 EX-99 附件 / 附件不是 HTML / 清单或附件取不到", f"{st.get('no_ex99', 0):,} / {st.get('not_html', 0):,} / {st.get('no_header', 0) + st.get('exhibit_missing', 0):,}"],
         ["事件日在日历之外", f"{events_stats['outside_calendar']:,}"], ["3 个交易日内合并掉", f"{events_stats['merged_filings']:,}"],
-        ["　其中正式稿并入了预告或其他", f"{events_stats['official_lost_to_other_role']:,}"], ["修订稿 8-K/A（只标记）", f"{events_stats['amendments']:,}"],
+        ["　其中同一天的正式稿取代了先到的其他 8-K", f"{events_stats['same_day_replaced_by_official']:,}"], ["修订稿 8-K/A（只标记）", f"{events_stats['amendments']:,}"],
         ["预告与月度数据 / 非业绩稿 / 同一财季的后续稿", f"{roles.get('prelim', 0):,} / {roles.get('other', 0):,} / {roles.get('repeat', 0):,}"],
         ["**主样本：在池的正式稿**", f"**{len(ev):,}**"]])
     by = {y: g for (y,), g in ev.group_by("year")}

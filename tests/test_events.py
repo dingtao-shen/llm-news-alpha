@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 
 from filings.align import event_days
-from filings.events import build_events, content_role, fiscal_period, load_rules, main_sample, merge, timing
+from filings.events import build_events, content_role, fiscal_period, group, has_statements, load_rules, main_sample, timing
 from filings.schema import DOCS, EVENTS
 
 D, T = dt.date, dt.datetime
@@ -60,9 +60,27 @@ def test_outside_calendar_is_dropped_and_counted():
     assert timing(T(2020, 4, 28, 8, 0), D(2020, 4, 28)) == "pre_market" and np.isnat(event_days(np.array(["2030-01-01"], dtype="datetime64[s]"), CAL))[0]
 
 
+def filings(*rows):
+    """rows: (事件日的交易日序号, role[, 财季])"""
+    return [{"pos": p, "role": role, "fiscal_period_end": q[0] if q else D(2020, 3, 31), "merged": 0} for p, role, *q in rows]
+
+
+def summary(events):
+    return [(r["pos"], r["role"], r["merged"]) for r in events]
+
+
 def test_merge_window_does_not_chain():
-    assert merge([10, 13, 16, 17, 20], 3) == [True, False, True, False, True]
-    assert merge([], 3) == [] and merge([5, 5], 0) == [True, False]
+    assert summary(group(filings(*[(p, "other") for p in (10, 13, 16, 17, 20)]), 3)[0]) == [(10, "other", 1), (16, "other", 1), (20, "other", 0)]
+    assert group([], 3)[0] == [] and summary(group(filings((5, "other"), (5, "other")), 0)[0]) == [(5, "other", 1)]
+
+
+def test_an_official_release_is_not_swallowed_by_an_earlier_filing():
+    ev, n = group(filings((10, "other"), (11, "official"), (12, "other")), 3)              # 前一天换 CEO 的 8-K
+    assert summary(ev) == [(10, "other", 0), (11, "official", 1)] and n == {"official_merged": 0, "replaced": 0}
+    ev, n = group(filings((10, "prelim"), (10, "official")), 3)                            # 同一事件日：正式稿取代
+    assert summary(ev) == [(10, "official", 1)] and n["replaced"] == 1
+    ev, n = group(filings((10, "official"), (12, "official"), (30, "official"), (75, "official", D(2020, 6, 30))), 3)
+    assert summary(ev) == [(10, "official", 1), (30, "repeat", 0), (75, "official", 0)] and n["official_merged"] == 1
 
 
 def test_filings_within_three_trading_days_become_the_earliest():
@@ -115,6 +133,51 @@ def test_the_lead_sentence_overrides_a_vague_title():
     assert content_role("Example Announces Preliminary First Quarter Results", lead, None, RULES) == "prelim"
 
 
+RELEASE = "NEW YORK, April 28, 2020 – Example Inc. today reported financial results for the first quarter ended March 31, 2020. " + "Revenue grew. " * 100
+PLAIN = "Our teams delivered in the first quarter while the industry faced a difficult market. " * 20
+
+
+@pytest.mark.parametrize("title, body, tables, role", [
+    # 标题写着 preliminary / estimated 的正式稿附有完整报表；真正的预告只有一张简表
+    ("JUNIPER NETWORKS REPORTS PRELIMINARY FIRST QUARTER 2020 FINANCIAL RESULTS", RELEASE, 9000, "official"),
+    ("Hess Reports Estimated Results for the First Quarter of 2020", RELEASE, 9000, "official"),
+    ("Example Announces Preliminary First Quarter 2020 Results", RELEASE, 3000, "prelim"),
+    ("Example Announces Preliminary First Quarter 2020 Results", RELEASE, 0, "prelim"),
+    # "好于预期"不是预告
+    ("Example Reports Better-Than-Expected First Quarter Results", "", 0, "official"),
+    ("Example Reports First Quarter Results Above Guidance", "", 0, "official"),
+    ("Example Reports Strong 2020 First Quarter and Raises Guidance", RELEASE, 0, "official"),
+    ("Example Raises Full-Year Guidance", "NEW YORK – Example Inc. today raised its outlook for 2020.", 0, "prelim"),
+    # 没有常规标题：股东信、"Q1 2021 Update"、直接列要点
+    ("", "Fellow shareholders, " + PLAIN, 6000, "official"),
+    ("Q1 2020 Update", PLAIN, 6000, "official"),
+    ("Q1 2020 Update", PLAIN, 0, "other"),
+    ("Example Vehicle Production & Deliveries and Date for Financial Results & Webcast for First Quarter 2020", PLAIN, 0, "prelim"),
+    # 会议通知和正式稿写在同一个标题里
+    ("J.B. HUNT REPORTS EARNINGS FOR THE FIRST QUARTER 2020 AND SCHEDULES CONFERENCE CALL", RELEASE, 7000, "official"),
+    ("Example Announces Date of First Quarter 2020 Results", "", 0, "prelim"),
+    ("Travelers Reports First Quarter and Year-to-Date Results", RELEASE, 0, "official"),
+    # 别的主题
+    ("Example Announces Agreement to Acquire Another Company", PLAIN, 0, "other"),
+    ("Example Completes Acquisition; Agrees to Acquire Another; Reports First-Quarter Results", "", 0, "official"),
+    ("Example Announces First Quarter Catastrophe Losses", PLAIN, 0, "other"),
+    # 补充材料、重述：里面有业绩稿导语的才算
+    ("Supplemental Financial Information", "Table of contents. " + RELEASE, 20000, "official"),
+    ("Supplemental Segment Information (Revised)", PLAIN, 20000, "other"),
+    ("", "Prior periods have been recast for the new segments in the first quarter. " + PLAIN, 20000, "other"),
+    ("(1) Definitions of reported and comparable, as well as reconciliations, are contained elsewhere", PLAIN, 14000, "official"),      # 拿到脚注当标题
+])
+def test_roles_that_depend_on_the_statements(title, body, tables, role):
+    assert content_role(title, body, None, RULES, tables) == role
+
+
+def test_statements_named_in_a_page_long_text():
+    names = "Consolidated Statements of Operations. Consolidated Balance Sheets. Consolidated Statements of Cash Flows. "
+    assert has_statements(names + "x " * 6000, 0, RULES) and not has_statements(names, 0, RULES)
+    assert not has_statements("Consolidated Statements of Operations. Consolidated Balance Sheets. " + "x " * 6000, 0, RULES)
+    assert has_statements("", RULES.min_statement_chars, RULES) and not has_statements("", RULES.min_statement_chars - 1, RULES)
+
+
 def test_role_from_the_body_when_there_is_no_title():
     berkshire = "Berkshire’s operating results for the second quarter and first six months of 2021 and 2020 are summarized in the following paragraphs."
     assert content_role("", berkshire, None, RULES) == "official"
@@ -130,7 +193,7 @@ def test_fiscal_period():
 
 
 def test_role_does_not_depend_on_later_filings():
-    """加入后来的申报，不改变已有事件的角色。"""
+    """加入后来的申报，不改变已有事件的角色（同一事件日内除外，见 group）。"""
     rows = [("a", 1, "A", "8-K", T(2020, 4, 8, 12, 0), "Example Provides Business Update"), ("b", 1, "A", "8-K", T(2020, 4, 28, 12, 0), Q1), ("c", 1, "A", "8-K", T(2020, 5, 20, 12, 0), Q1)]
     full = dict(build(*rows)[0].select("accession", "role").iter_rows())
     for k in (1, 2):

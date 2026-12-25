@@ -1,7 +1,7 @@
 """新闻稿解析：标题、数字表格剔除、样板文字切除、空正文。用例多取自真实申报里出过问题的写法。"""
 import pytest
 
-from filings.parse_exhibit import Line, cell_kind, clean, find_title, is_data_table, is_garbled, is_number_row, parse, starts_boilerplate, unwrap
+from filings.parse_exhibit import Line, cell_kind, clean, find_title, is_data_table, is_garbled, is_headline, is_number_row, is_results_release, parse, starts_boilerplate, unwrap
 
 LEAD = ("CUPERTINO, Calif., January 30, 2020 -- Example Inc. (NYSE: EXM) today reported financial results for its fourth quarter ended December 31, 2019. "
         "Revenue grew on strong demand in every region, and the company raised its dividend for the tenth year in a row.")
@@ -126,6 +126,13 @@ def test_empty_and_unusable_input():
     assert r.garbled and r.body == "" and not is_garbled(LEAD * 20)
 
 
+def test_xml_encoding_declaration():
+    body = f"<html><body>{b('Example Reports Third Quarter Results')}{p(LEAD)}</body></html>"
+    raw = f"<DOCUMENT>\n<TYPE>EX-99.1\n<TEXT>\n<?xml version='1.0' encoding='UTF-8'?>\n\n<!-- iXBRL document -->\n{body}\n</TEXT>\n</DOCUMENT>".encode()
+    assert parse(raw).title == "Example Reports Third Quarter Results" and parse(raw).body == LEAD
+    assert parse(raw.split(b"<TEXT>\n")[1]).body == LEAD                      # 没有 EDGAR 外壳时声明在文件开头
+
+
 def test_characters_and_footnote_marks():
     assert clean("Example&#146;s".replace("&#146;", "\x92") + "\u00a0\u200b  growth") == "Example’s growth"
     r = parse(doc(b("Example Reports <sup>1</sup>Results for the 2<sup>nd</sup> Quarter"), p(LEAD), p('Core sales<sup>(2)</sup> grew. EPS<font style="vertical-align:super">1 </font>of $1.')))
@@ -151,3 +158,37 @@ def test_title_inside_a_page_long_line():
     page = "News Release Example Delivers Second Quarter $1.1B Net Income; North America Building Momentum " + LEAD
     r = parse(doc(p(page)))
     assert r.title == "Example Delivers Second Quarter $1.1B Net Income" and r.body.startswith("North America Building Momentum")
+
+
+LONG_TITLE = ("The TJX Companies, Inc. Reports Q2 FY20 Results; Net Sales of $9.8 Billion and Comp Store Sales Growth of 2%; Diluted EPS of $.62 at the High End of the "
+              "Company's Plan; Raises Full Year EPS Guidance and Expects to Buy Back Up to $2.0 Billion of Stock This Year")
+
+
+def test_a_bold_title_longer_than_a_paragraph():
+    assert len(LONG_TITLE) > 200
+    r = parse(doc(b(LONG_TITLE), p(LEAD)))
+    assert r.title == LONG_TITLE and r.body == LEAD
+    assert parse(doc(p(LONG_TITLE), p(LEAD))).title != LONG_TITLE                      # 没加粗的长句是正文
+
+
+def test_a_title_ending_in_a_year_is_not_a_table_row():
+    assert parse(doc(b("EXAMPLE REPORTS RESULTS FOR Q2 2026"), p(LEAD))).title == "EXAMPLE REPORTS RESULTS FOR Q2 2026"
+
+
+def test_footnotes_and_contents_are_not_headlines():
+    assert not is_headline("(1) Example reports quarterly results on a comparable basis") and is_headline("Page 1 of 21 Example Reports Quarterly Results")
+    assert is_results_release("", LEAD) and is_results_release("Example Reports Fourth Quarter Results", "") and not is_results_release("Example Declares Quarterly Dividend", "A dividend.")
+
+
+def test_text_kept_from_a_first_page_table_that_holds_the_headline():
+    cell = "Example Bancorp Reports Fourth Quarter 2019 Net Income of $1.5 Billion and Record Full Year Earnings of $6.9 Billion"
+    r = parse(doc(table((cell, ""), ("Net revenue", "$", "5,900", "5,800"), ("Net income", "$", "1,500", "1,480"), ("Diluted EPS", "$", ".90", ".88"),
+                        ("Average loans", "$", "290,000", "285,000"), ("Average deposits", "$", "355,000", "340,000"), ("Net charge-offs", "$", "385", "343"), ("Book value", "$", "29.90", "29.00")), p(LEAD)))
+    assert cell in f"{r.title}\n{r.body}" and "5,900" not in r.body
+
+
+def test_release_after_a_cover_and_contents():
+    cover = [b("Fourth Quarter 2019"), b("Supplemental Information"), p("Table of Contents"), p("Portfolio Overview")]
+    r = parse(doc(*cover, p("Portfolio data are unaudited and are described in the section on definitions at the end of this document, which readers should review together with our filings. " * 2),
+                  b("Example Trust Reports Fourth Quarter 2019 Results"), p(LEAD)))
+    assert r.title == "Example Trust Reports Fourth Quarter 2019 Results" and r.body.startswith("CUPERTINO")

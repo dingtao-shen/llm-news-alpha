@@ -147,6 +147,8 @@ def test_choose_main_prefers_the_exhibit_with_a_headline():
     assert choose_main([release, appendix]) == 0 and choose_main([release, release]) == 0
     assert choose_main([appendix, (NEWS, "too short")]) == 0           # 正文太短的不换
     assert choose_main([("", LONG), ("Slides", LONG)]) == 0            # 都没有新闻标题时按编号
+    assert choose_main([("Example Declares Quarterly Dividend", LONG), release]) == 1                    # 股息公告排在前面
+    assert choose_main([("", "Example Inc. today reported financial results. " + LONG), release]) == 0   # 没抓到标题，但导语说明是业绩稿
 
 
 def cikmap(*rows):

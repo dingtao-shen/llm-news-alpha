@@ -37,7 +37,7 @@ from data.cik_map import PERIODIC_FORMS, load_share_classes, representative
 from filings.align import event_days, load_calendar_from_prices, to_et
 from filings.edgar_client import WWW, EdgarClient, SecClient, SecError
 from filings.filters import MIN_CHARS
-from filings.parse_exhibit import is_headline, parse
+from filings.parse_exhibit import is_headline, is_results_headline, is_results_release, parse
 from filings.schema import DOCS, check_schema
 from filings.submissions import Read, company_history, open_reader
 
@@ -219,9 +219,10 @@ _PARSED = {"doc_id": pl.Utf8, "accession": pl.Utf8, "exhibit_type": pl.Utf8, "ti
 
 
 def choose_main(docs: list[tuple[str, str]]) -> int:
-    """docs：按附件优先级排好的 [(标题, 正文)]。返回主文档的位置。"""
-    if len(docs) > 1 and not is_headline(docs[0][0]):
-        return next((i for i, (title, body) in enumerate(docs) if is_headline(title) and len(body) >= MIN_CHARS), 0)
+    """docs：按附件优先级排好的 [(标题, 正文)]。返回主文档的位置：第一份附件不是业绩稿（财务附录、股息公告）而后面有业绩稿时，用后面那份。"""
+    if len(docs) > 1 and not is_results_release(*docs[0]):
+        ok = is_results_headline if is_headline(docs[0][0]) else is_headline
+        return next((i for i, (title, body) in enumerate(docs) if ok(title) and len(body) >= MIN_CHARS), 0)
     return 0
 
 
