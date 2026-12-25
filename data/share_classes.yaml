@@ -1,0 +1,10 @@
+# 双重股权公司：同一公司同时有多只成分股时只留一只代表股票（docs/plan.md 第 4 节第 7 项）。
+# 格式  非代表股票: 代表股票。只在两只同时在池的日子生效，否则按原代码处理（data/cik_map.py 的 representative）。
+# data/cik_map.py 会检查有没有漏掉其他同一 CIK 同时在池的股票。
+representatives:
+  GOOG: GOOGL
+  FOX: FOXA
+  NWS: NWSA
+  UA: UAA
+  DISCK: DISCA
+  CMCSK: CMCSA

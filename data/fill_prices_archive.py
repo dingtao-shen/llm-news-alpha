@@ -34,7 +34,7 @@ import pandas as pd
 import polars as pl
 
 from common import ROOT, load_paths
-from data.download_prices import MIN_ROWS, coverage_report, last_price_dates, load_intervals, price_range, restrict_to_intervals
+from data.download_prices import MIN_ROWS, coverage_report, load_intervals, price_range, price_spans, restrict_to_intervals
 
 SOURCE_TAG = "fnspid_full_history"         # 照实记录来源；与 v1 的 sources.json 用同一个值，E1 复制过来的文件能直接识别
 GAP_SINCE, GAP_TOLERANCE_DAYS = dt.date(2024, 1, 1), 7
@@ -156,7 +156,7 @@ def main() -> None:
     (prices / "_meta" / "price_archive_fill.json").write_text(json.dumps({"filled": filled, "unmatched": unmatched}, indent=2) + "\n")
     res = ROOT / paths["results"] / "prices"
     coverage_report(prices, membership, res)
-    last = last_price_dates(prices)
+    last = {t: b for t, (_, b) in price_spans(prices).items()}
     as_of = last.get("SPY") or dt.date.fromisoformat(end)          # 以 SPY 的最后一个交易日为准，周末和假日不算缺口
     gaps = price_gaps(list(mem.select("ticker", "start", "end").iter_rows()), last, as_of)
     cols = {"ticker": pl.Utf8, "member_start": pl.Date, "member_end": pl.Date, "last_price": pl.Date, "missing_from": pl.Date, "missing_to": pl.Date, "missing_days": pl.Int64}

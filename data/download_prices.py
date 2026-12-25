@@ -236,13 +236,14 @@ def refresh(tickers: list[str], out_dir: Path, start: str, end: str, intervals: 
     return res
 
 
-def last_price_dates(prices: Path) -> dict[str, dt.date]:
+def price_spans(prices: Path) -> dict[str, tuple[dt.date, dt.date]]:
+    """代码 -> 价格 CSV 的首末日期。"""
     import polars as pl
     out = {}
     for p in prices.glob("*.csv"):
         d = pl.read_csv(p, columns=["date"], schema_overrides={"date": pl.Utf8})["date"]
         if len(d):
-            out[p.stem] = dt.date.fromisoformat(d.max())
+            out[p.stem] = (dt.date.fromisoformat(d.min()), dt.date.fromisoformat(d.max()))
     return out
 
 
@@ -250,7 +251,7 @@ def coverage_report(out_dir: Path, membership_parquet: Path, res: Path, as_of: d
     """按成分股区间统计价格覆盖：每只是否有 CSV、CSV 是否覆盖其在池区间；按区间结束年份分布。
     as_of：价格应当到达的日期，默认取 SPY 的最后一个交易日；晚于它的区间末日按它算。"""
     import polars as pl
-    as_of = as_of or last_price_dates(out_dir).get("SPY") or dt.datetime.now(dt.timezone.utc).date()
+    as_of = as_of or price_spans(out_dir).get("SPY", (None, None))[1] or dt.datetime.now(dt.timezone.utc).date()
     mem = pl.read_parquet(membership_parquet).filter(pl.col("start") <= as_of).with_columns(pl.min_horizontal("end", pl.lit(as_of)).alias("end"))
     have = {p.stem for p in out_dir.glob("*.csv")}
     spans = []
