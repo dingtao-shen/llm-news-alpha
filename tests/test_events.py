@@ -172,6 +172,10 @@ PLAIN = "Our teams delivered in the first quarter while the industry faced a dif
     ("1 2Q26 Financial Highlights3(B) 2Q26 Business Segment Highlights", "• Net income of $3.3 billion " + PLAIN * 3, 0, "official"),
     ("Q1 2021 Update Exhibit 99.1", "Highlights 03 Financial Summary 04 Operational Summary 06 Outlook 10 Photos 11 Key Metrics 21 Financial Statements 23 Additional Information 29 " + PLAIN * 3, 90, "official"),
     ("", "Highlights 03 Financial Summary 04 Operational Summary 06 Outlook 10 Financial Statements 23", 0, "other"),                      # 只有目录
+    # 快报写着正式业绩还在后面：特斯拉的交付量、Gap 的季度销售
+    ("Thank you to all our customers, employees and supporters who helped us achieve these results.", "Tesla will post its financial results for the first quarter of 2025 after market close on Tuesday, April 22, 2025.", 129, "prelim"),
+    ("GAP INC. REPORTS JULY AND SECOND QUARTER SALES RESULTS", "Net sales were $3.85 billion for the second quarter. Gap Inc. will release its second quarter earnings results on August 18.", 420, "prelim"),
+    ("Example Reports First Quarter Results", RELEASE + "Example will report second quarter results in July.", 9000, "official"),       # 附有报表的正式稿不受影响
     ("(1) Definitions of reported and comparable, as well as reconciliations, are contained elsewhere", PLAIN, 14000, "official"),      # 拿到脚注当标题
 ])
 def test_roles_that_depend_on_the_statements(title, body, tables, role):

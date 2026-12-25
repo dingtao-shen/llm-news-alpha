@@ -1,5 +1,5 @@
 # 事件表规则（filings/events.py）。只看申报的受理时间、标题、正文和去掉的财务表格的字符数，不看任何收益。
-# E2 在全量数据上抽查后定稿并提交，之后不再改（docs/plan.md 第 7 节 E2）；定稿当天经用户同意补过一次（DLR、BAC、TSLA，附录 F）。
+# E2 在全量数据上抽查后定稿并提交，之后不再改（docs/plan.md 第 7 节 E2）；定稿当天经用户同意补过两次（附录 F）。
 merge_days: 3              # 同一公司两份 2.02 的事件日相差不超过这么多个交易日时合并，取最早的一份；正式稿不会并进更早的非正式稿
 max_period_lag_days: 125   # 事件日离最近一个财季期末超过这么多天就不对财季（Costco 的四季度有 16–17 周）
 body_head_chars: 1500      # 导语和正文开头：只看这么多字符
@@ -46,6 +46,9 @@ income_statement_in_text: '\b(statements? of (consolidated )?(income|operations|
 balance_sheet_in_text: '\b(balance sheets?|statements? of (consolidated )?financial (position|condition))\b'
 cash_flow_in_text: '\bstatements? of (consolidated )?cash flows?\b'
 min_body_chars: 1000       # 只有几张表、没有叙述的不算
+# 最后一关：没有财务表格、正文不足 max_notice_chars、又写着 "will post its financial results" 的是快报，不是正式稿 → prelim（特斯拉的交付量、Gap 的季度销售）
+max_notice_chars: 4000
+later_results: '\bwill (post|release|report|announce|issue|publish) (its |our |the )?((full|complete|final|financial|operating|first|second|third|fourth|quarter|quarterly|fiscal|year|and|full-year)[- ]+){0,6}(results|earnings)\b'
 # 7. 没有报表：正文开头提到某季业绩，且没有指引、预告类的词（Berkshire）→ official；其余 → other
 official_body: '\b(reported|announced|summarized|summary financial data|results for)\b.{0,200}\b((first|second|third|fourth)[- ](fiscal )?quarters?|(quarters?|years?|three months|months) ended)\b'
 not_official_body: '\b(preliminary|outlook|guidance|expects?|anticipates?|webcast|will (hold|host|release|report|announce))\b'

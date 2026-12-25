@@ -43,6 +43,7 @@ class Rules:
     min_statement_chars: int
     min_prelim_chars: int
     min_body_chars: int
+    max_notice_chars: int
     ignore_in_title: re.Pattern
     results_phrase: re.Pattern
     notice: re.Pattern
@@ -62,6 +63,7 @@ class Rules:
     cash_flow_in_text: re.Pattern
     official_body: re.Pattern
     not_official_body: re.Pattern
+    later_results: re.Pattern
 
 
 def load_rules(path: Path = ROOT / "configs" / "event_rules.yaml") -> Rules:
@@ -92,6 +94,12 @@ def has_statements(body: str, table_chars: int, rules: Rules) -> bool:
 
 def content_role(title: str, body: str, period_end: dt.date | None, rules: Rules, table_chars: int = 0) -> str:
     """只看这份申报自己：official、prelim 或 other。"""
+    role = _content_role(title, body, period_end, rules, table_chars)
+    notice = table_chars < 500 and len(body) < rules.max_notice_chars and rules.later_results.search(" ".join(body.split())) is not None          # 正式业绩还在后面
+    return "prelim" if role == "official" and notice else role
+
+
+def _content_role(title: str, body: str, period_end: dt.date | None, rules: Rules, table_chars: int) -> str:
     title = "" if FOOTNOTE.match(title) else rules.ignore_in_title.sub(" ", title)          # 找不到标题时可能拿到脚注
     head, full = " ".join(body[: rules.body_head_chars].split()), has_statements(body, table_chars, rules)
     month = MONTHS[period_end.month - 1] if period_end else None
