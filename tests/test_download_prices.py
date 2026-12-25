@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 import data.download_prices as m
-from data.download_prices import (coverage_report, download, load_aliases, load_valid_from, price_range, refresh, refresh_problem, tidy, to_yf,
+from data.download_prices import (coverage_report, download, load_aliases, load_valid_from, price_range, refresh, refresh_problem, thin_trading, tidy, to_yf,
                                   usable)
 
 
@@ -117,6 +117,25 @@ def test_refresh_replaces_only_verified_files(tmp_path, yahoo):
     assert (out / "_refresh" / "2026-12-25" / "BAD.csv").exists()                     # 没采用的留着备查
     assert pd.read_csv(out / "DD.csv")["date"].min() >= "2017-09-01"                  # 没换成的旧文件也去掉别家公司的行
     assert json.loads((out / "_meta" / "sources.json").read_text()) == {"GONE": "fnspid_full_history"}
+
+
+def test_replace_swaps_a_file_known_to_be_another_company(tmp_path, yahoo):
+    out = tmp_path / "prices"; out.mkdir()
+    for t, seed in (("PARA", 1), ("BBT", 2)):
+        tidy(series("2021-02-12", "2024-01-30", seed), t).to_csv(out / f"{t}.csv", index=False)
+    yahoo.update({"SKYD": series("2014-06-02", "2026-12-24", 8), "TFC": series("2014-06-02", "2026-12-24", 9)})       # 改名表：PARA -> SKYD，BBT -> TFC
+    assert list(refresh(["PARA", "BBT"], out, "2014-06-01", "2026-12-24")["kept_old"]) == ["BBT", "PARA"]              # 默认仍然拦下
+    res = refresh(["PARA", "BBT"], out, "2014-06-01", "2026-12-25", wrong_owner=["PARA"], tag="_PARA")
+    assert res["replaced"] == ["PARA"] and list(res["kept_old"]) == ["BBT"]
+    assert pd.read_csv(out / "PARA.csv")["date"].iloc[0] == "2014-06-02" and pd.read_csv(out / "BBT.csv")["date"].iloc[0] == "2021-02-12"
+    assert (out / "_meta" / "refresh_2026-12-25_PARA.json").exists()                  # 不覆盖全量那次的记录
+
+
+def test_thin_trading_flags_a_reused_ticker(tmp_path):
+    for t, volume in (("BIG", 5e6), ("PARA", 10.0)):
+        tidy(series("2021-01-04", "2023-12-29"), t).assign(close=100.0, volume=volume).to_csv(tmp_path / f"{t}.csv", index=False)
+    iv = {"BIG": [("2022-01-01", "2023-12-31")], "PARA": [("2022-01-01", "2023-12-31")], "NONE": [("2022-01-01", "2023-12-31")]}
+    assert thin_trading(tmp_path, iv) == [("PARA", 1000.0)]
 
 
 def test_coverage_report_uses_last_price_day(tmp_path):

@@ -139,9 +139,9 @@ def test_share_class_config_matches_membership():
     """配置里的每一对都确实同时在池过；链式配置（代表股票自己又有代表）不允许。"""
     iv = build_intervals(load_years(SRC_DIR, START, END), START, END)
     c = load_share_classes()
-    assert c == {"GOOG": "GOOGL", "FOX": "FOXA", "NWS": "NWSA", "UA": "UAA", "DISCK": "DISCA", "CMCSK": "CMCSA"} and not set(c) & set(c.values())
+    assert c == {"GOOG": "GOOGL", "FOX": "FOXA", "NWS": "NWSA", "UA": "UAA", "DISCK": "DISCA", "CMCSK": "CMCSA", "KORS": "CPRI"} and not set(c) & set(c.values())
     for a, b in c.items():
-        assert any(x.ticker == a and b in members_on(iv, x.start) for x in iv), (a, b)
+        assert any(x.ticker == a and y.ticker == b and x.start <= y.end and y.start <= x.end for x in iv for y in iv), (a, b)
 
 
 def test_unlisted_share_classes_are_found():
@@ -182,6 +182,7 @@ def test_run_end_to_end_with_fake_client(tmp_path, monkeypatch):
     for t in ("AAPL", "GONE"):
         (tmp_path / "prices" / f"{t}.csv").write_text("date,close\n2015-01-02,1\n2015-12-31,1\n")
     monkeypatch.setattr(m, "load_aliases", lambda: {"FB": "META"})
+    monkeypatch.setattr(m, "load_overrides", lambda: [])
     client = FakeSec(book)
     m.run(client, subs.get, tmp_path / "mem.parquet", tmp_path / "prices", tmp_path / "sec", tmp_path / "o" / "cik_map.parquet", tmp_path / "res", AS_OF)
     assert client.asked == [COMPANY_TICKERS]

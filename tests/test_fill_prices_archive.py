@@ -84,7 +84,7 @@ def test_main_end_to_end_on_synthetic_archive(tmp_path, monkeypatch, capsys):
     with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
         z.writestr("full_history/GONE.csv", raw.to_csv(index=False)); z.writestr("full_history/HAVE.csv", raw.to_csv(index=False))
     for t in ("SPY", "HAVE"):
-        pd.DataFrame({"date": ["2023-01-02", "2024-12-31"], "close": [1.0, 1.0]}).to_csv(prices / f"{t}.csv", index=False)
+        pd.DataFrame({"date": ["2023-01-02", "2024-12-31"], "close": [1.0, 1.0], "volume": [5, 5]}).to_csv(prices / f"{t}.csv", index=False)
     before = (prices / "HAVE.csv").read_bytes()
     d = dt.date
     pl.DataFrame({"ticker": ["GONE", "HAVE", "NONE"], "start": [d(2023, 1, 1)] * 3, "end": [d(2024, 6, 30), d(2026, 12, 31), d(2023, 12, 31)]}).write_parquet(tmp_path / "mem.parquet")

@@ -1,6 +1,6 @@
 # 手工维护的 代码 -> CIK 映射，用于 SEC 现用代码表和 ticker_aliases.yaml 解决不了的情况：
 # 已退市的公司；同一代码先后属于两家公司；控股公司重组后换了 CIK（只把旧实体那一段写在这里）。
-# 实际条目在 E1 逐个查 EDGAR 后补。每条都要能通过 data/cik_map.py 的校验（申报日期覆盖区间、公司名称相符、有 10-K/10-Q）。
+# 条目是 E1（2026-12-25）按 EDGAR 的公司名、曾用名和申报历史逐个查的。每条都要能通过 data/cik_map.py 的校验（申报日期覆盖区间、公司名称相符、有 10-K/10-Q）。
 #
 # 字段：
 #   ticker  成分股表里的代码
@@ -11,4 +11,346 @@
 #   basis   依据：EDGAR 页面或申报的网址，加一句说明
 #   date    查证日期
 # 同一代码的多条映射日期不能重叠。区间没有被覆盖到的部分仍按 SEC 代码表和别名处理。
-overrides: []
+overrides:
+  - {ticker: "AABA", cik: 1011006, name: "ALTABA INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1011006 ；在池期间 10-K/10-Q 10 份"}
+  - {ticker: "ABMD", cik: 815094, name: "ABIOMED INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=815094 ；在池期间 10-K/10-Q 18 份"}
+  - {ticker: "ADT", cik: 1546640, name: "ADT Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1546640 ；在池期间 10-K/10-Q 5 份；2016 年被收购的旧 ADT；现在的 ADT Inc 是 2018 年重新上市的另一个注册人"}
+  - {ticker: "AES", cik: 874761, name: "AES CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=874761 ；在池期间 10-K/10-Q 48 份"}
+  - {ticker: "AET", cik: 1122304, name: "AETNA INC /PA/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1122304 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "AGN", cik: 1578845, name: "Allergan plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1578845 ；在池期间 10-K/10-Q 22 份；2015-06 之前名为 Actavis plc（代码 ACT），成分股表从 2015-01-01 起就用 AGN；被收购的旧 Allergan Inc 是 850693"}
+  - {ticker: "ALTR", cik: 768251, name: "ALTERA CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=768251 ；在池期间 10-K/10-Q 4 份；ALTR 现在是 Altair"}
+  - {ticker: "ALXN", cik: 899866, name: "ALEXION PHARMACEUTICALS, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=899866 ；在池期间 10-K/10-Q 26 份"}
+  - {ticker: "ANDV", cik: 50104, name: "ANDEAVOR", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=50104 ；在池期间 10-K/10-Q 15 份"}
+  - {ticker: "ANSS", cik: 1013462, name: "ANSYS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1013462 ；在池期间 10-K/10-Q 32 份"}
+  - {ticker: "APA", cik: 6769, name: "APACHE CORP", end: 2021-02-28, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=6769 ；在池期间 10-K/10-Q 25 份；2021-03-01 改为控股公司 APA Corp"}
+  - {ticker: "APC", cik: 773910, name: "ANADARKO PETROLEUM CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=773910 ；在池期间 10-K/10-Q 19 份；APC 现在是 ARKO Petroleum"}
+  - {ticker: "ARG", cik: 804212, name: "AIRGAS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=804212 ；在池期间 10-K/10-Q 6 份"}
+  - {ticker: "ATVI", cik: 718877, name: "Activision Blizzard, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=718877 ；在池期间 10-K/10-Q 32 份"}
+  - {ticker: "AVB", cik: 915912, name: "AVALONBAY COMMUNITIES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=915912 ；在池期间 10-K/10-Q 47 份"}
+  - {ticker: "AVGO", cik: 1441634, name: "Avago Technologies LTD", end: 2016-01-31, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1441634 ；在池期间 10-K/10-Q 4 份；2016-02-01 与 Broadcom Corp 合并成 Broadcom Ltd"}
+  - {ticker: "AVGO", cik: 1649338, name: "Broadcom Ltd", start: 2016-02-01, end: 2018-04-03, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1649338 ；在池期间 10-K/10-Q 9 份；2018-04-04 迁回美国，注册人换成 Broadcom Inc"}
+  - {ticker: "AVP", cik: 8868, name: "AVON PRODUCTS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=8868 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "BBBY", cik: 886158, name: "BED BATH & BEYOND INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=886158 ；在池期间 10-K/10-Q 11 份"}
+  - {ticker: "BCR", cik: 9892, name: "BARD C R INC /NJ/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=9892 ；在池期间 10-K/10-Q 12 份"}
+  - {ticker: "BG", cik: 1144519, name: "BUNGELTD", end: 2023-10-31, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1144519 ；在池期间 10-K/10-Q 3 份；2023-11-01 迁册瑞士，换成 Bunge Global SA"}
+  - {ticker: "BHGE", cik: 808362, name: "BAKER HUGHES a GE Co LLC", end: 2017-07-02, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=808362 ；在池期间 10-K/10-Q 10 份；2017-07-03 与 GE 油气合并，换成 Baker Hughes, a GE company"}
+  - {ticker: "BLK", cik: 1364742, name: "BlackRock Finance, Inc.", end: 2024-09-30, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1364742 ；在池期间 10-K/10-Q 39 份；2024-10-01 收购 GIP 时换控股公司"}
+  - {ticker: "BRCM", cik: 1054374, name: "BROADCOM CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1054374 ；在池期间 10-K/10-Q 4 份"}
+  - {ticker: "BXLT", cik: 1620546, name: "Baxalta Inc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1620546 ；在池期间 10-K/10-Q 4 份"}
+  - {ticker: "CA", cik: 356028, name: "CA, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=356028 ；在池期间 10-K/10-Q 15 份"}
+  - {ticker: "CAM", cik: 941548, name: "CAMERON INTERNATIONAL CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=941548 ；在池期间 10-K/10-Q 5 份"}
+  - {ticker: "CBS", cik: 813828, name: "ViacomCBS Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=813828 ；在池期间 10-K/10-Q 20 份"}
+  - {ticker: "CCE", cik: 1491675, name: "COCA-COLA EUROPEAN PARTNERS US, LLC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1491675 ；在池期间 10-K/10-Q 6 份"}
+  - {ticker: "CDAY", cik: 1725057, name: "Dayforce, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1725057 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "CELG", cik: 816284, name: "CELGENE CORP /DE/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=816284 ；在池期间 10-K/10-Q 20 份"}
+  - {ticker: "CERN", cik: 804753, name: "CERNER Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=804753 ；在池期间 10-K/10-Q 30 份"}
+  - {ticker: "CFN", cik: 1457543, name: "CAREFUSION Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1457543 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "CHK", cik: 895126, name: "CHESAPEAKE ENERGY CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=895126 ；在池期间 10-K/10-Q 13 份"}
+  - {ticker: "CI", cik: 701221, name: "CIGNA CORP", end: 2018-12-19, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=701221 ；在池期间 10-K/10-Q 16 份；2018-12-20 收购 Express Scripts 时换控股公司"}
+  - {ticker: "CMA", cik: 28412, name: "COMERICA INC /NEW/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=28412 ；在池期间 10-K/10-Q 38 份"}
+  - {ticker: "CMCSK", cik: 1166691, name: "COMCAST CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1166691 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "COG", cik: 858470, name: "Coterra Energy Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=858470 ；在池期间 10-K/10-Q 27 份"}
+  - {ticker: "COL", cik: 1137411, name: "ROCKWELL COLLINS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1137411 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "COV", cik: 1385187, name: "Covidien plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1385187 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "CPGX", cik: 1629995, name: "Columbia Pipeline Group, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1629995 ；在池期间 10-K/10-Q 4 份"}
+  - {ticker: "CSRA", cik: 1646383, name: "CSRA Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1646383 ；在池期间 10-K/10-Q 10 份"}
+  - {ticker: "CTLT", cik: 1596783, name: "Catalent, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1596783 ；在池期间 10-K/10-Q 17 份"}
+  - {ticker: "CTRA", cik: 858470, name: "Coterra Energy Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=858470 ；在池期间 10-K/10-Q 19 份"}
+  - {ticker: "CTXS", cik: 877890, name: "CITRIX SYSTEMS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=877890 ；在池期间 10-K/10-Q 31 份"}
+  - {ticker: "CVC", cik: 1053112, name: "CABLEVISION SYSTEMS CORP /NY", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1053112 ；在池期间 10-K/10-Q 6 份；上市主体是 Cablevision Systems Corp，子公司 CSC Holdings 联合申报"}
+  - {ticker: "CXO", cik: 1358071, name: "CONCHO RESOURCES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1358071 ；在池期间 10-K/10-Q 20 份"}
+  - {ticker: "DAY", cik: 1725057, name: "Dayforce, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1725057 ；在池期间 10-K/10-Q 8 份"}
+  - {ticker: "DD", cik: 30554, name: "DUPONT E I DE NEMOURS & CO", end: 2017-08-31, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=30554 ；在池期间 10-K/10-Q 11 份；成分股是 E. I. du Pont；之后的 DD 是 DowDuPont 改名"}
+  - {ticker: "DFS", cik: 1393612, name: "Discover Financial Services", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1393612 ；在池期间 10-K/10-Q 42 份"}
+  - {ticker: "DIS", cik: 1001039, name: "TWDC Enterprises 18 Corp.", end: 2019-03-19, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1001039 ；在池期间 10-K/10-Q 17 份；2019-03-20 收购二十一世纪福克斯时换控股公司"}
+  - {ticker: "DISCA", cik: 1437107, name: "Warner Bros. Discovery, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1437107 ；在池期间 10-K/10-Q 29 份"}
+  - {ticker: "DISCK", cik: 1437107, name: "Warner Bros. Discovery, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1437107 ；在池期间 10-K/10-Q 29 份"}
+  - {ticker: "DISH", cik: 1001082, name: "DISH Network CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1001082 ；在池期间 10-K/10-Q 25 份"}
+  - {ticker: "DNB", cik: 1115222, name: "DUN & BRADSTREET CORP/NW", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1115222 ；在池期间 10-K/10-Q 9 份；1059556 是分拆前的旧 D&B（现名 Moody's）"}
+  - {ticker: "DNR", cik: 945764, name: "DENBURY RESOURCES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=945764 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "DO", cik: 949039, name: "DIAMOND OFFSHORE DRILLING INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=949039 ；在池期间 10-K/10-Q 7 份"}
+  - {ticker: "DOW", cik: 29915, name: "DOW CHEMICAL CO /DE/", end: 2017-08-31, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=29915 ；在池期间 10-K/10-Q 11 份；成分股是合并前的 Dow Chemical"}
+  - {ticker: "DRE", cik: 783280, name: "DUKE REALTY CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=783280 ；在池期间 10-K/10-Q 21 份"}
+  - {ticker: "DTV", cik: 1465112, name: "DIRECTV", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1465112 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "DXC", cik: 23082, name: "COMPUTER SCIENCES CORP", end: 2015-11-30, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=23082 ；在池期间 10-K/10-Q 4 份；成分股是 Computer Sciences Corp"}
+  - {ticker: "EA", cik: 712515, name: "ELECTRONIC ARTS INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=712515 ；在池期间 10-K/10-Q 47 份"}
+  - {ticker: "EMC", cik: 790070, name: "EMC CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=790070 ；在池期间 10-K/10-Q 7 份"}
+  - {ticker: "ENDP", cik: 1593034, name: "Endo International plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1593034 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "ESRX", cik: 1532063, name: "Express Scripts Holding Co.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1532063 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "ESV", cik: 314808, name: "Ensco plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=314808 ；在池期间 10-K/10-Q 5 份"}
+  - {ticker: "ETFC", cik: 1015780, name: "E TRADE FINANCIAL CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1015780 ；在池期间 10-K/10-Q 23 份"}
+  - {ticker: "EVHC", cik: 1678531, name: "Envision Healthcare Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1678531 ；在池期间 10-K/10-Q 7 份；2016-12 与 AmSurg 合并后的新公司"}
+  - {ticker: "FDO", cik: 34408, name: "FAMILY DOLLAR STORES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=34408 ；在池期间 10-K/10-Q 3 份"}
+  - {ticker: "FL", cik: 850209, name: "FOOT LOCKER, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=850209 ；在池期间 10-K/10-Q 13 份"}
+  - {ticker: "FLIR", cik: 354908, name: "FLIR SYSTEMS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=354908 ；在池期间 10-K/10-Q 26 份"}
+  - {ticker: "FOX", cik: 1308161, name: "TWENTY-FIRST CENTURY FOX, INC.", end: 2019-03-18, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1308161 ；在池期间 10-K/10-Q 14 份；2019-03-19 分拆出新的 Fox Corp"}
+  - {ticker: "FOXA", cik: 1308161, name: "TWENTY-FIRST CENTURY FOX, INC.", end: 2019-03-18, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1308161 ；在池期间 10-K/10-Q 17 份；2019-03-19 分拆出新的 Fox Corp"}
+  - {ticker: "FTI", cik: 1135152, name: "FMC TECHNOLOGIES INC", end: 2017-01-16, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1135152 ；在池期间 10-K/10-Q 8 份；2017-01-17 与 Technip 合并成 TechnipFMC"}
+  - {ticker: "FTR", cik: 20520, name: "FRONTIER COMMUNICATIONS CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=20520 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "GAS", cik: 1004155, name: "AGL RESOURCES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1004155 ；在池期间 10-K/10-Q 6 份"}
+  - {ticker: "GGP", cik: 1496048, name: "Brookfield Property REIT Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1496048 ；在池期间 10-K/10-Q 15 份"}
+  - {ticker: "GMCR", cik: 909954, name: "KEURIG GREEN MOUNTAIN, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=909954 ；在池期间 10-K/10-Q 5 份"}
+  - {ticker: "GOOG", cik: 1288776, name: "GOOGLE INC.", end: 2015-10-01, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1288776 ；在池期间 10-K/10-Q 3 份；2015-10-02 改为控股公司 Alphabet"}
+  - {ticker: "GOOGL", cik: 1288776, name: "GOOGLE INC.", end: 2015-10-01, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1288776 ；在池期间 10-K/10-Q 3 份；2015-10-02 改为控股公司 Alphabet"}
+  - {ticker: "HAR", cik: 800459, name: "HARMAN INTERNATIONAL INDUSTRIES INC /DE/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=800459 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "HBI", cik: 1359841, name: "Hanesbrands Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1359841 ；在池期间 10-K/10-Q 27 份"}
+  - {ticker: "HCBK", cik: 921847, name: "HUDSON CITY BANCORP INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=921847 ；在池期间 10-K/10-Q 3 份"}
+  - {ticker: "HES", cik: 4447, name: "HESS CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=4447 ；在池期间 10-K/10-Q 42 份"}
+  - {ticker: "HFC", cik: 48039, name: "HollyFrontier Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=48039 ；在池期间 10-K/10-Q 12 份"}
+  - {ticker: "HOLX", cik: 859737, name: "HOLOGIC INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=859737 ；在池期间 10-K/10-Q 40 份"}
+  - {ticker: "HOT", cik: 316206, name: "STARWOOD HOTEL & RESORTS WORLDWIDE, INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=316206 ；在池期间 10-K/10-Q 7 份"}
+  - {ticker: "HSP", cik: 1274057, name: "HOSPIRA INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1274057 ；在池期间 10-K/10-Q 3 份"}
+  - {ticker: "INFO", cik: 1598014, name: "IHS Markit Ltd.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1598014 ；在池期间 10-K/10-Q 19 份"}
+  - {ticker: "IPG", cik: 51644, name: "INTERPUBLIC GROUP OF COMPANIES, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=51644 ；在池期间 10-K/10-Q 44 份"}
+  - {ticker: "IR", cik: 1466258, name: "Trane Technologies plc", end: 2020-03-01, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1466258 ；在池期间 10-K/10-Q 21 份；成分股是 Ingersoll-Rand plc（现名 Trane Technologies）；2020-03-02 起 IR 是原 Gardner Denver"}
+  - {ticker: "JNPR", cik: 1043604, name: "JUNIPER NETWORKS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1043604 ；在池期间 10-K/10-Q 42 份"}
+  - {ticker: "JOY", cik: 801898, name: "JOY GLOBAL INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=801898 ；在池期间 10-K/10-Q 3 份"}
+  - {ticker: "JWN", cik: 72333, name: "NORDSTROM INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=72333 ；在池期间 10-K/10-Q 22 份"}
+  - {ticker: "K", cik: 55067, name: "KELLANOVA", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=55067 ；在池期间 10-K/10-Q 44 份"}
+  - {ticker: "KRFT", cik: 1545158, name: "Kraft Foods Group, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1545158 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "KSU", cik: 54480, name: "KANSAS CITY SOUTHERN", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=54480 ；在池期间 10-K/10-Q 28 份"}
+  - {ticker: "KVUE", cik: 1944048, name: "Kenvue Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1944048 ；在池期间 10-K/10-Q 13 份"}
+  - {ticker: "LEG", cik: 58492, name: "LEGGETT & PLATT INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=58492 ；在池期间 10-K/10-Q 28 份"}
+  - {ticker: "LLL", cik: 1056239, name: "L 3 COMMUNICATIONS HOLDINGS INC", end: 2016-12-31, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1056239 ；在池期间 10-K/10-Q 8 份；2017 年起母公司并入子公司，由 L3 Technologies 申报"}
+  - {ticker: "LLL", cik: 1039101, name: "L3 TECHNOLOGIES, INC.", start: 2017-01-01, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1039101 ；在池期间 10-K/10-Q 10 份；同上"}
+  - {ticker: "LLTC", cik: 791907, name: "LINEAR TECHNOLOGY CORP /CA/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=791907 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "LM", cik: 704051, name: "LEGG MASON, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=704051 ；在池期间 10-K/10-Q 8 份"}
+  - {ticker: "LO", cik: 1424847, name: "LORILLARD, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1424847 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "LVLT", cik: 794323, name: "LEVEL 3 COMMUNICATIONS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=794323 ；在池期间 10-K/10-Q 11 份"}
+  - {ticker: "MJN", cik: 1452575, name: "Mead Johnson Nutrition Co", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1452575 ；在池期间 10-K/10-Q 10 份"}
+  - {ticker: "MNK", cik: 1567892, name: "Mallinckrodt plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1567892 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "MON", cik: 1110783, name: "MONSANTO CO /NEW/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1110783 ；在池期间 10-K/10-Q 14 份"}
+  - {ticker: "MRO", cik: 101778, name: "MARATHON OIL CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=101778 ；在池期间 10-K/10-Q 40 份"}
+  - {ticker: "MWV", cik: 1159297, name: "MEADWESTVACO Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1159297 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "MXIM", cik: 743316, name: "MAXIM INTEGRATED PRODUCTS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=743316 ；在池期间 10-K/10-Q 11 份"}
+  - {ticker: "MYL", cik: 69499, name: "MYLAN INC.", end: 2015-02-26, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=69499 ；在池期间 10-K/10-Q 0 份；2015-02-27 换成荷兰的 Mylan N.V."}
+  - {ticker: "MYL", cik: 1623613, name: "Mylan II B.V.", start: 2015-02-27, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1623613 ；在池期间 10-K/10-Q 23 份；2020-11-17 之后才是 Viatris"}
+  - {ticker: "NAVI", cik: 1593538, name: "NAVIENT CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1593538 ；在池期间 10-K/10-Q 14 份；2026-10-29 起才由 Navient Holdings 申报"}
+  - {ticker: "NBL", cik: 72207, name: "NOBLE ENERGY INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=72207 ；在池期间 10-K/10-Q 23 份"}
+  - {ticker: "NE", cik: 1458891, name: "Noble Corp plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1458891 ；在池期间 10-K/10-Q 2 份；2022 年与 Maersk Drilling 合并后换了注册人"}
+  - {ticker: "NFX", cik: 912750, name: "NEWFIELD EXPLORATION CO /DE/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=912750 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "NLSN", cik: 1492633, name: "Nielsen Holdings plc", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1492633 ；在池期间 10-K/10-Q 31 份"}
+  - {ticker: "PARA", cik: 813828, name: "Paramount Global", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=813828 ；在池期间 10-K/10-Q 14 份；PARA 现在是 Parabolic Technologies"}
+  - {ticker: "PBCT", cik: 1378946, name: "People's United Financial, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1378946 ；在池期间 10-K/10-Q 29 份"}
+  - {ticker: "PCL", cik: 849213, name: "PLUM CREEK TIMBER CO INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=849213 ；在池期间 10-K/10-Q 5 份"}
+  - {ticker: "PCP", cik: 79958, name: "PRECISION CASTPARTS CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=79958 ；在池期间 10-K/10-Q 4 份"}
+  - {ticker: "PDCO", cik: 891024, name: "PATTERSON COMPANIES, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=891024 ；在池期间 10-K/10-Q 13 份"}
+  - {ticker: "PETM", cik: 863157, name: "PETSMART INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=863157 ；在池期间 10-K/10-Q 0 份"}
+  - {ticker: "PLL", cik: 75829, name: "PALL CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=75829 ；在池期间 10-K/10-Q 2 份；PLL 现在是 Piedmont Lithium"}
+  - {ticker: "POM", cik: 1135971, name: "PEPCO HOLDINGS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1135971 ；在池期间 10-K/10-Q 5 份；POM 现在是 POMDOCTOR"}
+  - {ticker: "PX", cik: 884905, name: "PRAXAIR INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=884905 ；在池期间 10-K/10-Q 15 份"}
+  - {ticker: "PXD", cik: 1038357, name: "PIONEER NATURAL RESOURCES CO", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1038357 ；在池期间 10-K/10-Q 38 份"}
+  - {ticker: "QEP", cik: 1108827, name: "QEP RESOURCES, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1108827 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "QRVO", cik: 1604778, name: "Qorvo, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1604778 ；在池期间 10-K/10-Q 38 份"}
+  - {ticker: "RAI", cik: 1275283, name: "REYNOLDS AMERICAN INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1275283 ；在池期间 10-K/10-Q 10 份"}
+  - {ticker: "RHT", cik: 1087423, name: "RED HAT INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1087423 ；在池期间 10-K/10-Q 19 份"}
+  - {ticker: "RTN", cik: 1047122, name: "RAYTHEON CO/", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1047122 ；在池期间 10-K/10-Q 21 份"}
+  - {ticker: "SCG", cik: 754737, name: "SCANA CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=754737 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "SE", cik: 1373835, name: "Spectra Energy Corp.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1373835 ；在池期间 10-K/10-Q 9 份；SE 现在是 Sea Ltd"}
+  - {ticker: "SEE", cik: 1012100, name: "SEALED AIR CORP/DE", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1012100 ；在池期间 10-K/10-Q 36 份"}
+  - {ticker: "SIAL", cik: 90185, name: "SIGMA ALDRICH CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=90185 ；在池期间 10-K/10-Q 4 份"}
+  - {ticker: "SIVB", cik: 719739, name: "SVB FINANCIAL GROUP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=719739 ；在池期间 10-K/10-Q 20 份"}
+  - {ticker: "SNDK", cik: 1000180, name: "SANDISK CORP", end: 2016-05-11, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1000180 ；在池期间 10-K/10-Q 6 份；成分股是被西部数据收购的旧 SanDisk；2025 年起是新分拆的 Sandisk"}
+  - {ticker: "SNI", cik: 1430602, name: "Scripps Networks Interactive, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1430602 ；在池期间 10-K/10-Q 13 份"}
+  - {ticker: "SPLS", cik: 791519, name: "STAPLES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=791519 ；在池期间 10-K/10-Q 11 份"}
+  - {ticker: "SRCL", cik: 861878, name: "STERICYCLE INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=861878 ；在池期间 10-K/10-Q 16 份"}
+  - {ticker: "STI", cik: 750556, name: "SUNTRUST BANKS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=750556 ；在池期间 10-K/10-Q 20 份；STI 现在是 Solidion"}
+  - {ticker: "STJ", cik: 203077, name: "ST JUDE MEDICAL INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=203077 ；在池期间 10-K/10-Q 8 份"}
+  - {ticker: "SWN", cik: 7332, name: "SOUTHWESTERN ENERGY CO", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=7332 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "SWY", cik: 86144, name: "SAFEWAY INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=86144 ；在池期间 10-K/10-Q 0 份"}
+  - {ticker: "SYY", cik: 96021, name: "SYSCO CORP", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=96021 ；在池期间 10-K/10-Q 48 份；SEC 代码表已指向为合并新设的 Sysco Holdings，但业绩 8-K 至今仍由 Sysco Corp 申报"}
+  - {ticker: "TE", cik: 350563, name: "TECO ENERGY INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=350563 ；在池期间 10-K/10-Q 6 份；TE 现在是 T1 Energy"}
+  - {ticker: "TECH", cik: 842023, name: "BIO-TECHNE Corp", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=842023 ；在池期间 10-K/10-Q 21 份"}
+  - {ticker: "TEG", cik: 916863, name: "INTEGRYS ENERGY GROUP, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=916863 ；在池期间 10-K/10-Q 2 份"}
+  - {ticker: "TGNA", cik: 39899, name: "TEGNA INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=39899 ；在池期间 10-K/10-Q 10 份；2015-06-29 由 Gannett 改名"}
+  - {ticker: "TIF", cik: 98246, name: "TIFFANY & CO", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=98246 ；在池期间 10-K/10-Q 24 份"}
+  - {ticker: "TSS", cik: 721683, name: "TOTAL SYSTEM SERVICES INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=721683 ；在池期间 10-K/10-Q 19 份"}
+  - {ticker: "TWC", cik: 1377013, name: "TIME WARNER CABLE INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1377013 ；在池期间 10-K/10-Q 6 份"}
+  - {ticker: "TWTR", cik: 1418091, name: "TWITTER, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1418091 ；在池期间 10-K/10-Q 17 份"}
+  - {ticker: "TWX", cik: 1105705, name: "WARNER MEDIA, LLC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1105705 ；在池期间 10-K/10-Q 14 份"}
+  - {ticker: "VAR", cik: 203527, name: "VARIAN MEDICAL SYSTEMS INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=203527 ；在池期间 10-K/10-Q 25 份"}
+  - {ticker: "VIAB", cik: 1339947, name: "Viacom Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1339947 ；在池期间 10-K/10-Q 20 份"}
+  - {ticker: "VIAC", cik: 813828, name: "Paramount Global", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=813828 ；在池期间 10-K/10-Q 9 份"}
+  - {ticker: "WBA", cik: 1618921, name: "Walgreens Boots Alliance, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1618921 ；在池期间 10-K/10-Q 42 份"}
+  - {ticker: "WBD", cik: 1437107, name: "Warner Bros. Discovery, Inc.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1437107 ；在池期间 10-K/10-Q 18 份"}
+  - {ticker: "WCG", cik: 1279363, name: "WELLCARE HEALTH PLANS, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1279363 ；在池期间 10-K/10-Q 5 份"}
+  - {ticker: "WFM", cik: 865436, name: "WHOLE FOODS MARKET INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=865436 ；在池期间 10-K/10-Q 11 份"}
+  - {ticker: "WIN", cik: 1282266, name: "WINDSTREAM HOLDINGS, INC.", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1282266 ；在池期间 10-K/10-Q 1 份"}
+  - {ticker: "WRK", cik: 1636023, name: "WestRock Co", end: 2018-11-01, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1636023 ；在池期间 10-K/10-Q 13 份；2018-11-02 收购 KapStone 时换控股公司"}
+  - {ticker: "WRK", cik: 1732845, name: "WestRock Co", start: 2018-11-02, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1732845 ；在池期间 10-K/10-Q 23 份；同上"}
+  - {ticker: "XEC", cik: 1168054, name: "CIMAREX ENERGY CO", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1168054 ；在池期间 10-K/10-Q 21 份"}
+  - {ticker: "XL", cik: 875159, name: "XL GROUP LTD", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=875159 ；在池期间 10-K/10-Q 15 份"}
+  - {ticker: "XLNX", cik: 743988, name: "XILINX INC", date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=743988 ；在池期间 10-K/10-Q 29 份"}
+  - {ticker: "XOM", cik: 34088, name: "EXXON MOBIL CORP", end: 2026-06-30, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=34088 ；在池期间 10-K/10-Q 46 份；2026-07-01 改为控股公司 ExxonMobil Holdings"}
+  - {ticker: "XRX", cik: 108772, name: "XEROX CORP", end: 2019-07-30, date: 2026-12-25,
+     basis: "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=108772 ；在池期间 10-K/10-Q 18 份；2019-07-31 改为控股公司 Xerox Holdings"}

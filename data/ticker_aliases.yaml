@@ -15,5 +15,34 @@ yfinance:
   SATS: ECHO      # 2026-06-24 EchoStar 改代码（公司公告；SATS 在 2026-10 已被另一家公司使用，不能直接下载）
   PSKY: SKYD      # 2026-10-06 Paramount Skydance -> Skydance Corporation
   DWDP: DD        # 2019-06-03 DowDuPont -> DuPont de Nemours。2019-06-03 有一个 +17.8% 的单日变动，分拆复权未核实，影响 DWDP 2019-05-02 财报的漂移窗口
+  # 以下 2026-12-25 查证。"一致"指在池期间与历史价格包逐日比较，收益相差不超过 0.5 个百分点的天数占比；价格包里没有的，核对 2015 年初的收盘价水平与改代码当天有无跳变。
+  # 标 * 的在 EDGAR 上前后是两个注册人（控股公司重组或换股合并，1 股换 1 股，Yahoo 的历史是连续的），当年的 CIK 写在 cik_overrides.yaml。
+  ABC: COR        # 2023-08-30 AmerisourceBergen -> Cencora；一致 99.6%
+  ADS: BFH        # 2022-04 Alliance Data -> Bread Financial；一致 100%
+  ARNC: HWM       # 2020-04-01 Arconic Inc. -> Howmet Aerospace（同日分拆出的新 Arconic Corp 接手了 ARNC）；一致 99.9%。Yahoo 从 2016-11-01 开始，更早的几个财报没有价格
+  BBT: TFC        # 2019-12-09 BB&T -> Truist。BBT 现在是 Beacon Financial，不能直接下载（v1 用的就是错的）
+  BHGE: BKR       # 2019-10-18 Baker Hughes, a GE company -> Baker Hughes；* 2017-07-03 之前是 Baker Hughes Inc
+  BLL: BALL       # 2022-05-10 Ball Corp 改代码；一致 100%
+  CBS: SKYD       # * CBS -> ViacomCBS -> Paramount Global -> Paramount Skydance（B 类股，1 换 1）
+  CCE: CCEP       # * 2016-05-28 Coca-Cola Enterprises 换股成 Coca-Cola European Partners（另付每股 14.50 美元现金，Yahoo 已复权）
+  CTL: LUMN       # 2020-09-18 CenturyLink -> Lumen；一致 99.9%
+  EQR: VMRK       # 2026-08-18 Equity Residential -> Vivmark Residential；一致 99.9%
+  GPS: GAP        # 2024-08 Gap Inc 改代码；一致 99.9%
+  HCP: DOC        # 2019-11-05 HCP -> Healthpeak（PEAK）-> 2024-03-04 DOC
+  HFC: DINO       # * 2022-03-14 HollyFrontier -> HF Sinclair；一致 98.6%
+  JEC: J          # 2019-12-10 Jacobs 改代码
+  LB: BBWI        # 2021-08-03 L Brands -> Bath & Body Works；一致 99.9%。LB 现在是 LandBridge
+  MYL: VTRS       # * 2020-11-17 Mylan 与 Upjohn 合并成 Viatris；一致 100%
+  NLOK: GEN       # 2022-11-08 NortonLifeLock -> Gen Digital；一致 99.4%
+  PARA: SKYD      # * 2025-08-07 Paramount Global -> Paramount Skydance。PARA 现在是 Parabolic Technologies（原 Banzai），不能直接下载（v1 用的就是错的）
+  PKI: RVTY       # 2023-05-16 PerkinElmer -> Revvity
+  PX: LIN         # * 2018-10-31 Praxair 与 Linde AG 合并成 Linde plc
+  RE: EG          # 2023-07-10 Everest Re -> Everest Group；一致 99.9%
+  SYMC: GEN       # 2019-11-05 Symantec -> NortonLifeLock -> Gen Digital
+  TMK: GL         # 2019-08-08 Torchmark -> Globe Life
+  UTX: RTX        # 2020-04-03 United Technologies -> Raytheon Technologies
+  VIAC: SKYD      # * 同 CBS
+  WLTW: WTW       # 2022-01-10 Willis Towers Watson 改代码
+  WYND: TNL       # 2018-06-01 Wyndham Worldwide -> Wyndham Destinations -> Travel + Leisure；一致 98.5%
 # CDAY -> DAY（2024-02-01）没有列入：Dayforce 已退市，Yahoo 上两个代码都没有数据。
 # yfinance 的记法：点号换连字符（BRK.B -> BRK-B, BF.B -> BF-B），代码里自动处理，不用列在这里。

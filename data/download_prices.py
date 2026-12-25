@@ -14,8 +14,11 @@
 - 整段重下（--refresh）：在市股票从头到尾重下一遍，让同一只股票的复权基准一致、延长到最新。先全部下到暂存目录 _refresh/<end>/（可断点续跑），
   逐只核对后再替换：新序列的起止要覆盖旧文件，重叠日的收益要与旧文件一致（防止代码已被别的公司占用）。
   核对不过的保留旧文件，新文件留在暂存目录，原因写进 _meta/refresh_<end>.json。**会覆盖已有文件，卷上使用前先问用户。**
+  这个核对的前提是旧文件属于对的公司。查明旧文件本身就是别家公司的（实例：PARA、BBT），先在 ticker_aliases.yaml 写对代码，
+  再用 --refresh --tickers PARA,BBT --replace 跳过新旧比较直接替换。
 - 字段：date, symbol, open, high, low, close, volume, adj_close, factor = adj_close / close（Qlib 的复权因子）。
 - 产出：_meta/manifest.json、_meta/failed.csv；全集下载后按成分股区间写覆盖率报告 results/prices/price_coverage.md。
+  报告列出在池期间日成交额中位数低于 MIN_DOLLAR_VOLUME 的股票：标普 500 成分股不会这么冷清，多半是代码归了别的公司。
 
 试跑：python -m data.download_prices --tickers AAPL,BRK.B,FB,SPY --out /tmp/prices
 全量：make prices
@@ -28,6 +31,7 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import Iterable
 
 import pandas as pd
 import yaml
@@ -36,6 +40,7 @@ from common import ROOT, load_paths
 
 LOOKBACK_DAYS, LABEL_DAYS = 120, 100      # 成分股区间前后各留多少个日历日的价格：特征回看；drift_2_60 要用到之后第 60 个交易日
 MIN_ROWS = 20
+MIN_DOLLAR_VOLUME = 1e7                   # 只用来提示价格归属可疑，不删数据
 Intervals = dict[str, list[tuple[str, str]]]      # ticker -> [(start, end)]，ISO 日期
 BATCH, SLEEP, RETRIES = 25, 1.5, 1
 FIELDS = ["Open", "High", "Low", "Close", "Volume", "Adj Close"]
@@ -194,8 +199,8 @@ def refresh_problem(old: pd.DataFrame, new: pd.DataFrame, valid_from: str | None
     return None if agree >= min_agree else f"returns differ: only {agree:.1%} of overlapping days agree"
 
 
-def swap_in(staging: Path, out_dir: Path, valid_from: dict[str, str]) -> dict:
-    """暂存目录里核对通过的 CSV 替换正式文件；没通过的旧文件保留。"""
+def swap_in(staging: Path, out_dir: Path, valid_from: dict[str, str], wrong_owner: Iterable[str] = ()) -> dict:
+    """暂存目录里核对通过的 CSV 替换正式文件；没通过的旧文件保留。wrong_owner：旧文件已查明属于别的公司，不与它比较。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     meta = out_dir / "_meta"; meta.mkdir(exist_ok=True)
     src_file = meta / "sources.json"
@@ -204,7 +209,7 @@ def swap_in(staging: Path, out_dir: Path, valid_from: dict[str, str]) -> dict:
     for f in sorted(staging.glob("*.csv")):
         t, dst = f.stem, out_dir / f.name
         if dst.exists():
-            why = refresh_problem(pd.read_csv(dst), pd.read_csv(f), valid_from.get(t))
+            why = None if t in wrong_owner else refresh_problem(pd.read_csv(dst), pd.read_csv(f), valid_from.get(t))
             if why:
                 kept[t] = why; continue
             replaced.append(t)
@@ -223,14 +228,15 @@ def swap_in(staging: Path, out_dir: Path, valid_from: dict[str, str]) -> dict:
     return {"replaced": replaced, "new": new, "kept_old": kept}
 
 
-def refresh(tickers: list[str], out_dir: Path, start: str, end: str, intervals: Intervals | None = None, **kw) -> dict:
+def refresh(tickers: list[str], out_dir: Path, start: str, end: str, intervals: Intervals | None = None, wrong_owner: Iterable[str] = (),
+            tag: str = "", **kw) -> dict:
     staging = out_dir / "_refresh" / end
     download(tickers, staging, start, end, intervals=intervals, **kw)
-    res = swap_in(staging, out_dir, load_valid_from())
+    res = swap_in(staging, out_dir, load_valid_from(), wrong_owner)
     staged = {t for k in ("replaced", "new", "kept_old") for t in res[k]}
     res["not_on_yahoo"] = [t for t in tickers if t not in staged]
     res["not_on_yahoo_old_file_kept"] = [t for t in res["not_on_yahoo"] if (out_dir / f"{t}.csv").exists()]
-    (out_dir / "_meta" / f"refresh_{end}.json").write_text(json.dumps(res, indent=2) + "\n")
+    (out_dir / "_meta" / f"refresh_{end}{tag}.json").write_text(json.dumps(res, indent=2) + "\n")
     print(f"refresh to {end}: replaced {len(res['replaced'])}, new {len(res['new'])}, kept old {len(res['kept_old'])}: {res['kept_old']}; "
           f"not on Yahoo {len(res['not_on_yahoo'])} (old file kept for {len(res['not_on_yahoo_old_file_kept'])})", flush=True)
     return res
@@ -244,6 +250,18 @@ def price_spans(prices: Path) -> dict[str, tuple[dt.date, dt.date]]:
         d = pl.read_csv(p, columns=["date"], schema_overrides={"date": pl.Utf8})["date"]
         if len(d):
             out[p.stem] = (dt.date.fromisoformat(d.min()), dt.date.fromisoformat(d.max()))
+    return out
+
+
+def thin_trading(out_dir: Path, intervals: Intervals, floor: float = MIN_DOLLAR_VOLUME) -> list[tuple[str, float]]:
+    """在池期间日成交额（未复权价 × 成交量）中位数低于 floor 的股票：(代码, 中位数)。"""
+    out = []
+    for t, iv in sorted(intervals.items()):
+        if not (f := out_dir / f"{t}.csv").exists():
+            continue
+        d = restrict_to_intervals(pd.read_csv(f, usecols=["date", "close", "volume"]).dropna(), iv, 0, 0)
+        if len(d) and (m := float((d["close"] * d["volume"]).median())) < floor:
+            out.append((t, m))
     return out
 
 
@@ -279,6 +297,8 @@ def coverage_report(out_dir: Path, membership_parquet: Path, res: Path, as_of: d
     active = sorted(set(iv.filter(~pl.col("covers_interval") & (pl.col("end") == as_of))["ticker"]))
     md += ["", f"完全没有价格的 {len(missing)} 只：{', '.join(missing)}", "",
            f"{as_of} 仍在池、但价格没有覆盖整个区间的 {len(active)} 只：{', '.join(active)}"]
+    thin = thin_trading(out_dir, load_intervals(membership_parquet))
+    md += ["", f"在池期间日成交额中位数低于 {MIN_DOLLAR_VOLUME / 1e6:.0f} 百万美元、价格归属可疑的 {len(thin)} 只：{', '.join(f'{t}（{m / 1e6:.1f}）' for t, m in thin)}"]
     res.mkdir(parents=True, exist_ok=True)
     (res / "price_coverage.md").write_text("\n".join(md) + "\n")
     iv.select("ticker", "start", "end", "has_csv", "first", "last", "rows", "covers_interval").write_csv(res / "price_coverage.csv")
@@ -293,8 +313,11 @@ def main() -> None:
     ap.add_argument("--start", default=None, help="默认 paths.sample.prices_start")
     ap.add_argument("--end", default=None, help="不含；默认 paths.sample.prices_end，未设时为当天")
     ap.add_argument("--refresh", action="store_true", help="整段重下并替换已有文件（卷上使用前先问用户）")
+    ap.add_argument("--replace", action="store_true", help="与 --refresh --tickers 同用：这些旧文件已查明属于别的公司，不做新旧比较")
     ap.add_argument("--report-only", action="store_true", help="不下载，只按已有 CSV 写覆盖率报告")
     args = ap.parse_args()
+    if args.replace and not (args.refresh and args.tickers):
+        raise SystemExit("--replace needs --refresh and an explicit --tickers list")
     paths = load_paths()
     out_dir = Path(args.out or paths["raw"]["prices_csv"])
     membership, res = Path(paths["raw"]["membership"]), ROOT / paths["results"] / "prices"
@@ -303,12 +326,15 @@ def main() -> None:
         return
     start, end = price_range(paths)
     start, end = args.start or start, args.end or end
-    if args.tickers:                              # 试跑：不查区间、不写报告
+    if args.tickers:                              # 试跑或单独补几只：不查区间、不写报告
         tickers, intervals = args.tickers.split(","), None
     else:
         intervals = load_intervals(membership)
         tickers = [*sorted(intervals), "SPY"]
-    (refresh if args.refresh else download)(tickers, out_dir, start, end, intervals=intervals)
+    if args.refresh:
+        refresh(tickers, out_dir, start, end, intervals=intervals, wrong_owner=tickers if args.replace else (), tag="_" + "_".join(tickers) if args.tickers else "")
+    else:
+        download(tickers, out_dir, start, end, intervals=intervals)
     if not args.tickers:
         coverage_report(out_dir, membership, res)
 

@@ -8,3 +8,4 @@ representatives:
   UA: UAA
   DISCK: DISCA
   CMCSK: CMCSA
+  KORS: CPRI        # 不是双重股权：上游成分股表把改名前后的两个代码在 2016-01-04 至 2018-09-18 重复列出，按同一公司只留一只处理
