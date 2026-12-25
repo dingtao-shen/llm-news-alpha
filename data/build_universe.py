@@ -1,4 +1,4 @@
-"""模块 1 任务 1：S&P 500 时点成分股 → Qlib `instruments/sp500.txt` 与 2015–2023 ticker 全集。
+"""S&P 500 时点成分股 → Qlib `instruments/sp500.txt`、成分股区间表与 ticker 全集。日期范围读 paths.sample 的 universe_start / universe_end。
 
 数据源：shardul0701/SP500-Survivorship-bias-data-2004-2026（MIT），每年一个 YAML，
 已按固定 commit 拷贝到仓库 `data/universe_src/`（见同目录 SOURCE.md），构建不依赖网络。
@@ -7,10 +7,14 @@
 - 以起始年的 `tickers_on_Jan_1` 为初始集合，按日期顺序应用所有 `changes`
   （`difference` = 当日移出，`union` = 当日加入；其余键如 confidence_score 忽略）。
 - 每只 ticker 得到一个或多个在池区间 [start, end]（含两端）：加入日起算成分股，退出日前一天为区间末。
-- 起点钳到 START，仍在池内的 end 记 END；同一 ticker 多次进出写多行（Qlib instruments 允许）。
-- 不做任何代码合并或映射：FB 与 META、GOOG 与 GOOGL 都各自保留。
+- 起点钳到 start，仍在池内的 end 记 end；同一 ticker 多次进出写多行（Qlib instruments 允许）。
+- 不做任何代码合并或映射：FB 与 META、GOOG 与 GOOGL 都各自保留。双重股权公司只留代表股票是事件层面的规则（data/share_classes.yaml）。
+- 上游个别代码是回填的（如 CSC 记为 DXC、旧 Under Armour A 类记为 UAA），同一代码也可能先后属于两家公司（IR、DD、DOW、SNDK），
+  归属由 data/cik_map.py 按区间确定。
+- 名单与相邻年份的年初名单对不上时直接报错，不写任何文件。
 
-运行：make universe（Pod）。写出 Qlib instruments、membership parquet、results/universe/ 下的全集与汇总。
+运行：make universe（Pod）。写出 Qlib instruments、paths.raw.membership、results/universe/ 下的全集与汇总。
+试跑：python -m data.build_universe --out /tmp/universe（所有产物都写到这个目录）
 """
 from __future__ import annotations
 
@@ -26,7 +30,7 @@ import yaml
 from common import ROOT, load_paths
 
 SRC_DIR = ROOT / "data" / "universe_src"
-START, END = dt.date(2015, 1, 1), dt.date(2023, 12, 31)
+SOURCE = "shardul0701/SP500-Survivorship-bias-data-2004-2026 @ 3dfc5fb968c477069b7fa77abc87abec172e6a19"   # 与 SOURCE.md 一致
 
 
 @dataclass(frozen=True)
@@ -45,7 +49,16 @@ def _parse_date(s: str | dt.date) -> dt.date:
     return s if isinstance(s, dt.date) else dt.date.fromisoformat(str(s))
 
 
-def build_intervals(years: list[dict], start: dt.date = START, end: dt.date = END) -> list[Interval]:
+def load_years(src: Path, start: dt.date, end: dt.date) -> list[dict]:
+    files = sorted(src.glob("sp500-ticker-changes-*.yaml"))
+    years = [load_year(f) for f in files if start.year <= int(f.stem.split("-")[-1]) <= end.year]
+    have, want = [int(d["year"]) for d in years], list(range(start.year, end.year + 1))
+    if have != want:
+        raise FileNotFoundError(f"{src}: have years {have}, need {want}")
+    return years
+
+
+def build_intervals(years: list[dict], start: dt.date, end: dt.date) -> list[Interval]:
     """由按年排序的 YAML 字典列表回放成分股区间。"""
     years = sorted(years, key=lambda d: int(d["year"]))
     assert int(years[0]["year"]) == start.year, "第一个 YAML 必须是起始年"
@@ -122,40 +135,41 @@ def summary_rows(intervals: list[Interval], years: list[dict]) -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=str(SRC_DIR))
+    ap.add_argument("--out", default=None, help="试跑：所有产物写到这个目录，不碰 paths.yaml 里的路径")
     args = ap.parse_args()
     paths = load_paths()
+    start, end = (dt.date.fromisoformat(paths["sample"][k]) for k in ("universe_start", "universe_end"))
+    out = Path(args.out) if args.out else None
+    inst = (out or Path(paths["qlib_dir"])) / "instruments" / "sp500.txt"
+    membership = out / "sp500_membership.parquet" if out else Path(paths["raw"]["membership"])
+    res = out / "results" if out else ROOT / paths["results"] / "universe"
 
-    files = sorted(Path(args.src).glob("sp500-ticker-changes-*.yaml"))
-    years = [load_year(f) for f in files if START.year <= int(f.stem.split("-")[-1]) <= END.year]
-    intervals = build_intervals(years)
-
-    inst = Path(paths["qlib_dir"]) / "instruments" / "sp500.txt"
-    write_instruments(intervals, inst)
+    years = load_years(Path(args.src), start, end)
+    intervals = build_intervals(years, start, end)
+    issues = continuity_report(years, intervals)
+    if issues:
+        raise SystemExit("membership replay does not match the yearly lists:\n" + "\n".join(issues))
 
     import polars as pl
-    df = pl.DataFrame({"ticker": [iv.ticker for iv in intervals],
-                       "start": [iv.start for iv in intervals],
-                       "end": [iv.end for iv in intervals]})
-    raw_dir = Path(paths["raw"]["universe"]); raw_dir.mkdir(parents=True, exist_ok=True)
-    df.write_parquet(raw_dir / "sp500_membership.parquet")
-
-    res = ROOT / paths["results"] / "universe"; res.mkdir(parents=True, exist_ok=True)
+    write_instruments(intervals, inst)
+    membership.parent.mkdir(parents=True, exist_ok=True); res.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"ticker": [iv.ticker for iv in intervals], "start": [iv.start for iv in intervals],
+                  "end": [iv.end for iv in intervals]}).write_parquet(membership)
     tickers = sorted({iv.ticker for iv in intervals})
-    (res / "sp500_tickers_2015_2023.txt").write_text("\n".join(tickers) + "\n")
+    (res / "sp500_tickers.txt").write_text("\n".join(tickers) + "\n")
     pl.DataFrame(summary_rows(intervals, years)).write_csv(res / "sp500_summary.csv")
 
     multi = Counter(iv.ticker for iv in intervals)
     meta = {
-        "source": "shardul0701/SP500-Survivorship-bias-data-2004-2026 @ 40a9ddc31bb421b93186e321333d05c07e5d1dd3",
-        "range": [START.isoformat(), END.isoformat()],
+        "source": SOURCE, "range": [start.isoformat(), end.isoformat()],
         "n_tickers": len(tickers), "n_intervals": len(intervals),
         "n_tickers_multi_interval": sum(1 for c in multi.values() if c > 1),
-        "members_start": len(members_on(intervals, START)), "members_end": len(members_on(intervals, END)),
-        "continuity_issues": continuity_report(years, intervals),
+        "members_start": len(members_on(intervals, start)), "members_end": len(members_on(intervals, end)),
+        "continuity_issues": issues,
     }
     (res / "sp500_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(meta, indent=2, ensure_ascii=False))
-    print(f"wrote {inst} ({len(intervals)} lines), {raw_dir / 'sp500_membership.parquet'}, {res}/")
+    print(f"wrote {inst} ({len(intervals)} lines), {membership}, {res}/")
 
 
 if __name__ == "__main__":

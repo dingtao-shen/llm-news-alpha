@@ -2,8 +2,9 @@
 import datetime as dt
 from pathlib import Path
 
-from data.build_universe import (SRC_DIR, Interval, build_intervals, continuity_report, load_year,
-                                 members_on)
+import pytest
+
+from data.build_universe import SRC_DIR, Interval, build_intervals, continuity_report, load_years, members_on
 
 D = dt.date
 Y2015 = {"year": 2015, "tickers_on_Jan_1": ["AAA", "FB", "OLD"], "changes": {
@@ -37,16 +38,34 @@ def test_continuity_detects_mismatch():
     assert continuity_report([Y2015, bad], iv) and "NEW" in continuity_report([Y2015, bad], iv)[0]
 
 
-def test_real_yaml_sanity():
-    files = sorted(Path(SRC_DIR).glob("sp500-ticker-changes-*.yaml"))
-    assert len(files) == 9
-    years = [load_year(f) for f in files]
-    iv = build_intervals(years)
-    for day in (D(2015, 1, 1), D(2019, 6, 30), D(2023, 12, 31)):
-        assert 450 <= len(members_on(iv, day)) <= 560
-    tickers = {x.ticker for x in iv}
-    assert {"FB", "META", "GOOG", "GOOGL", "AAPL"} <= tickers
-    fb = [x for x in iv if x.ticker == "FB"][0]
-    meta = [x for x in iv if x.ticker == "META"][0]
-    assert fb.end + dt.timedelta(days=1) == meta.start == D(2022, 6, 9)
-    assert all(x.start <= x.end for x in iv)
+START, END = D(2015, 1, 1), D(2026, 12, 31)
+
+
+def test_real_yaml_2015_2026():
+    years = load_years(Path(SRC_DIR), START, END)
+    assert [y["year"] for y in years] == list(range(2015, 2027))
+    iv = build_intervals(years, START, END)
+    assert continuity_report(years, iv) == []                      # 每年年末回放的名单与下一年年初名单一致
+    for y in range(2015, 2027):
+        for day in (D(y, 1, 2), D(y, 6, 30), D(y, 12, 31)):
+            assert 495 <= len(members_on(iv, day)) <= 510, day
+    assert all(START <= x.start <= x.end <= END for x in iv)
+    by = lambda t: [(x.start, x.end) for x in iv if x.ticker == t]
+    assert by("FB")[0][1] + dt.timedelta(days=1) == by("META")[0][0] == D(2022, 6, 9)
+    assert by("MMC")[0][1] + dt.timedelta(days=1) == by("MRSH")[0][0] == D(2026, 1, 14)
+    assert by("FISV") == [(START, D(2023, 6, 6)), (D(2025, 11, 11), END)] and by("FI") == [(D(2023, 6, 7), D(2025, 11, 10))]
+
+
+def test_extension_keeps_2015_2023_membership():
+    """延长样本不改变 v1 时期的名单（v1：716 只、723 个区间）。"""
+    old_end = D(2023, 12, 31)
+    old = build_intervals(load_years(Path(SRC_DIR), START, old_end), START, old_end)
+    assert (len({x.ticker for x in old}), len(old)) == (716, 723)
+    new = build_intervals(load_years(Path(SRC_DIR), START, END), START, END)
+    clipped = {Interval(x.ticker, x.start, min(x.end, old_end)) for x in new if x.start <= old_end}
+    assert clipped == set(old)
+
+
+def test_missing_year_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_years(tmp_path, START, END)
