@@ -54,3 +54,6 @@ def test_report_and_gate(tmp_path):
     _, g = report(idx, st, ts | {"filings_mismatched": 1, "ar_peak": {"-1": .3, "0": .6, "1": .1}}, heads, docs, quality, events, m, tmp_path, CAL, {})
     assert not g["passed"]["times"] and not g["passed"]["ar_peak"]
     assert not report(idx, st, ts | {"events_mismatched": 1}, heads, docs, quality, events, m, tmp_path, CAL, {})[1]["passed"]["times"]
+    from common import round2 as r2c
+    text, g = report(idx, st, ts | {"ar_peak": {"-1": .3, "0": .6, "1": .1}}, heads, docs, quality, events, m, tmp_path, CAL, {}, gate=r2c.GATE_2B, name="2B", note="只有存活公司")
+    assert g["passed"]["ar_peak"] and "判定门 2B" in text and "≥ 85%" in text and "≥ 60%" in text and "只有存活公司" in text

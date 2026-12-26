@@ -18,6 +18,7 @@ import numpy as np
 import polars as pl
 
 from common import load_paths
+from common import round2 as r2c
 from data.download_prices import load_aliases, to_yf
 from data.market_cap import cik_windows, fetch_facts
 from filings.edgar_client import default_client
@@ -128,11 +129,13 @@ def main() -> None:
     out, sec = Path(paths["sue"]), Path(paths["sec_dir"])
     if out.exists():
         raise SystemExit(f"{out} already exists; delete it first (ask the user before deleting anything under /workspace/data)")
-    files = sorted(sec.glob("splits_yfinance_*.csv"))
+    own = Path(paths["raw"]["prices_csv"]) / "_meta" / "splits.csv"                         # 付费价格自带的拆股表
+    files = [own] if own.exists() else sorted(sec.glob("splits_yfinance_*.csv"))
     if not files:
         raise SystemExit(f"no split table in {sec}; run `make market-cap` first")
     client, cache = default_client(), sec / "companyfacts"
-    df = build(lambda c: fetch_facts(client, c, cache), pl.read_parquet(paths["cik_map"]), pl.read_csv(files[-1], schema_overrides={"date": pl.Date}), load_aliases())
+    df = build(lambda c: fetch_facts(client, c, cache), pl.read_parquet(paths["cik_map"]), pl.read_csv(files[-1], schema_overrides={"date": pl.Date}),
+               load_aliases() if paths["dataset"] == r2c.SP500 else {})
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp"); df.write_parquet(tmp); tmp.replace(out)
     recent = df.filter(pl.col("period_end") >= dt.date(2015, 1, 1))

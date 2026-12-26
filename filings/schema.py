@@ -24,7 +24,7 @@ EVENTS（events.parquet，接口文件 1，键 event_id）：
   day0            date  事件日：美东 16:00 前且为交易日归当日，否则归下一交易日（filings/align.py）
   timing          str   TIMINGS 之一：盘前 / 盘中 / 盘后
   fiscal_period_end date 对应财季的期末日，对不上时为空
-  is_amendment, is_prelim, late_filing, in_sp500  bool
+  is_amendment, is_prelim, late_filing, in_sp500  bool；in_sp500 按 paths.raw.membership 判断，第二轮中小盘数据集里表示“在那个股票池里”
 
 PRED（pred.parquet，接口文件 3，键 (datetime = day0, instrument)）：score = 文本意外。
 接口文件 2 是嵌入分片：doc_id + fixed_size_list<float16, H>，由 text/embed.py 写出。

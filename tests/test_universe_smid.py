@@ -227,3 +227,22 @@ def test_cost_is_half_the_spread_with_a_floor_and_only_uses_earlier_prices():
     assert event_costs(ev, later, q, False).equals(c) and event_costs(ev, full, q, True)["floor_bp"].to_list() == [3.0, 3.0]
     short = Panel(days, ("AAA",), {k: np.where(np.arange(2000)[:, None] < i - 30, np.nan, v[:, None]) for k, v in x.items()})
     assert event_costs(ev, short, q, False)["cost_bp"][0] == 5.0
+
+
+# ---------------------------------------------------------------- 接入（K3）
+def test_pool_intervals_drive_the_same_ingestion_code(tmp_path):
+    """接入代码没有为第二轮改动：换一份 cik_map 和成分股表，就只收在池季度的申报。"""
+    from filings.events import add_in_sp500
+    from filings.sources.edgar8k import assign_tickers, build_index
+    c, p, stats, sp = world(tmp_path)
+    q, _ = pool(c, p, stats, sp, quarter_starts(p.days, D(2019, 1, 1)))
+    iv = intervals(q, c)
+    when = ["2019-02-05", "2019-08-06", "2020-02-04"]
+    recent = {"accessionNumber": [f"x{i}" for i in range(3)], "form": ["8-K"] * 3, "items": ["2.02,9.01"] * 3, "acceptanceDateTime": [f"{d}T13:00:00.000Z" for d in when], "filingDate": when, "reportDate": [""] * 3, "primaryDocument": [""] * 3}
+    raw = json.dumps({"name": "Idx", "filings": {"recent": recent, "files": []}}).encode()
+    ix, _, st = build_index({"CIK0000000005.json": raw}.get, iv)
+    assert ix["accession"].to_list() == ["x0", "x2"]                                         # 2019 年下半年它在标普 500，不在这个池里
+    t = assign_tickers(ix, iv, p.days, {})
+    assert t["ticker"].to_list() == ["IDX", "IDX"]
+    ev = pl.DataFrame({"event_id": ["a", "b"], "ticker": ["IDX", "IDX"], "day0": [D(2019, 2, 5), D(2019, 8, 6)]})
+    assert add_in_sp500(ev, iv.select("ticker", "start", "end"))["in_sp500"].to_list() == [True, False]

@@ -3,7 +3,7 @@
 - 应有公司-季度数：成分股公司在池天数 ÷ 一季度的天数，双重股权公司按一家算，区间截到日历末日。
 - 事件：主样本（filings/events.py 的 main_sample）。
 - 价格完整：d0−1 到 d0+60 每天都有收盘价；窗口超出日历末日的事件单列，不算缺价格。
-运行：make ingest-report（在 ts-check 之后）。
+运行：make ingest-report（在 ts-check 之后）。第二轮的中小盘用同一份报告，门槛换成判定门 2B（make ingest-report-r2）。
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import numpy as np
 import polars as pl
 
 from common import ROOT, load_paths
+from common import round2 as r2c
 from data.cik_map import load_share_classes
 from filings.align import load_calendar_from_prices
 from filings.events import main_sample
@@ -71,7 +72,7 @@ def pct(a: float, b: float) -> str:
 
 
 def report(index_stats: dict, events_stats: dict, ts: dict, headers: pl.DataFrame, docs: pl.DataFrame, quality: pl.DataFrame, events: pl.DataFrame, membership: pl.DataFrame,
-           prices_dir: Path, cal: np.ndarray, classes: dict[str, str]) -> tuple[str, dict]:
+           prices_dir: Path, cal: np.ndarray, classes: dict[str, str], gate: dict[str, float] = GATE, name: str = "A", note: str = "") -> tuple[str, dict]:
     last = cal[-1].astype("datetime64[D]").astype(object)
     ev = main_sample(events).with_columns(pl.col("day0").dt.year().alias("year")).join(docs.select("doc_id", "title", "body", "body_chars", "table_chars"), on="doc_id", how="left")
     ev = ev.join(price_status(ev, prices_dir, cal), on="event_id").with_columns(segment(pl.col("year")).alias("segment"))
@@ -79,14 +80,14 @@ def report(index_stats: dict, events_stats: dict, ts: dict, headers: pl.DataFram
     good = ev.filter((pl.col("title") != "") & pl.col("body").str.strip_chars().str.len_chars().is_between(MIN_CHARS, MAX_CHARS))
     m = {"events": len(ev), "expected": round(sum(exp.values()), 1), "coverage": len(ev) / sum(exp.values()), "times_ok": ts["sample_mismatched"] == ts["filings_mismatched"] == ts["events_mismatched"] == 0,
          "ar_peak": ts["ar_peak"]["0"], "parsed": len(good) / max(len(ev), 1)}
-    passed = {"coverage": m["coverage"] >= GATE["coverage"], "times": m["times_ok"], "ar_peak": m["ar_peak"] is not None and m["ar_peak"] >= GATE["ar_peak"], "parsed": m["parsed"] >= GATE["parsed"]}
+    passed = {"coverage": m["coverage"] >= gate["coverage"], "times": m["times_ok"], "ar_peak": m["ar_peak"] is not None and m["ar_peak"] >= gate["ar_peak"], "parsed": m["parsed"] >= gate["parsed"]}
     mark = lambda k: "通过" if passed[k] else "**不通过**"
-    L = [f"# EDGAR 接入报告（数据截至 {last}）", "", "## 判定门 A", ""]
+    L = [f"# EDGAR 接入报告（数据截至 {last}）", "", *([note, ""] if note else []), f"## 判定门 {name}", ""]
     L += table(["指标", "结果", "要求", "结论"], [
-        ["事件数 ÷ 应有公司-季度数", f"{m['events']:,} ÷ {m['expected']:,.0f} = {m['coverage']:.1%}", "≥ 90%", mark("coverage")],
+        ["事件数 ÷ 应有公司-季度数", f"{m['events']:,} ÷ {m['expected']:,.0f} = {m['coverage']:.1%}", f"≥ {gate['coverage']:.0%}", mark("coverage")],
         ["受理时间与索引页一致", f"抽样 {ts['sample']} 份不一致 {ts['sample_mismatched']} 份；全部 {ts['filings_compared']:,} 份里，接口把美东时间标成 UTC 的 {len(ts['labelled_utc_by_mistake'])} 份（已改正），其余不一致 {ts['filings_mismatched']} 份；事件表不一致 {ts['events_mismatched']} 份", "抽样全部一致", mark("times")],
-        ["绝对超额收益峰值落在 d0", pct(m["ar_peak"] or 0, 1) if m["ar_peak"] is not None else "无价格", "≥ 65%（随机 33%）", mark("ar_peak")],
-        [f"有标题且正文 ≥ {MIN_CHARS} 字符", f"{len(good):,} ÷ {len(ev):,} = {m['parsed']:.1%}", "≥ 97%", mark("parsed")]])
+        ["绝对超额收益峰值落在 d0", pct(m["ar_peak"] or 0, 1) if m["ar_peak"] is not None else "无价格", f"≥ {gate['ar_peak']:.0%}（随机 33%）", mark("ar_peak")],
+        [f"有标题且正文 ≥ {MIN_CHARS} 字符", f"{len(good):,} ÷ {len(ev):,} = {m['parsed']:.1%}", f"≥ {gate['parsed']:.0%}", mark("parsed")]])
     st = dict(headers["status"].value_counts().iter_rows())
     roles = events_stats["roles"]
     L += ["## 过滤漏斗", ""] + table(["步骤", "申报数"], [
@@ -120,15 +121,27 @@ def report(index_stats: dict, events_stats: dict, ts: dict, headers: pl.DataFram
     return "\n".join(L), m | {"passed": passed}
 
 
+def round2_options(paths: dict) -> dict:
+    """中小盘数据集的门槛与说明；标普 500 用第一轮的判定门 A。"""
+    if paths["dataset"] == r2c.SP500:
+        return {}
+    note = "**价格只含存活到今天的公司：这份数据只用来看公告日反应，不计算公告后收益。**" if paths["survivor_only"] else "价格含退市股。"
+    return {"gate": r2c.GATE_2B, "name": "2B", "note": note + "逐季度家数见 universe.md；下文“在成分股区间”指在中小盘股票池里。"}
+
+
 def main() -> None:
     paths = load_paths()
     f, prices, res = paths["filings"], Path(paths["raw"]["prices_csv"]), ROOT / paths["results"] / "edgar"
     side = lambda key, name: json.loads(Path(f[key]).with_name(name).read_text())
     text, m = report(side("index", "filings_index_stats.json"), side("events", "events_stats.json"), json.loads((res / "ts_check.json").read_text()), pl.read_parquet(f["headers"]),
                      pl.read_parquet(f["docs"]), pl.read_parquet(f["parse_quality"]), pl.read_parquet(f["events"]), pl.read_parquet(paths["raw"]["membership"]), prices,
-                     load_calendar_from_prices(prices / "SPY.csv"), load_share_classes())
-    (res / "ingest_report.md").write_text(text)
-    (res / "gate_a.json").write_text(json.dumps(m, indent=2, default=float))
+                     load_calendar_from_prices(prices / "SPY.csv"), load_share_classes(), **round2_options(paths))
+    if paths["dataset"] == r2c.SP500:
+        (res / "ingest_report.md").write_text(text)
+        (res / "gate_a.json").write_text(json.dumps(m, indent=2, default=float))
+    else:
+        (ROOT / paths["round2"]["results"] / f"ingest_{paths['dataset']}.md").write_text(text)
+        (ROOT / paths["results"] / "gate_2b.json").write_text(json.dumps(m, indent=2, default=float))
     print(text)
 
 
