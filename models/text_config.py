@@ -32,13 +32,15 @@ def check(c: dict) -> dict:
     return c
 
 
-def load_text_config(path: Path = FILE) -> dict:
+def load_text_config(path: Path | None = None) -> dict:
+    path = path or FILE
     if not path.exists():
         raise SystemExit(f"{path.name} is missing; it is written by `make reaction-ablation` in R1")
     return check(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
-def save_text_config(c: dict, path: Path = FILE) -> None:
+def save_text_config(c: dict, path: Path | None = None) -> None:
+    path = path or FILE
     if path.exists():
         raise SystemExit(f"{path.name} already exists; the text configuration is chosen once")
     path.write_text("# 由 analysis/reaction.py 按 R1 的取舍规则写出（docs/plan.md 第 19 节），之后不改。各键的含义见 models/text_config.py\n"

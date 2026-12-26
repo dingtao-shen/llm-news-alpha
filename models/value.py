@@ -173,11 +173,11 @@ def load_events(datasets: tuple[str, ...]) -> pl.DataFrame:
     return ev.with_columns((pl.col("doc_id").cum_count().over("doc_id") > 1).alias("duplicate"))
 
 
-def load_vectors(ev: pl.DataFrame, encoder: str, text_type: str, roots: dict[str, Path]) -> np.ndarray:
-    """与 ev 同序的向量矩阵（float32）。缺任何一个事件都报错。roots：数据集 → 嵌入根目录。"""
+def load_vectors(ev: pl.DataFrame, encoder: str, text_type: str, roots: dict) -> np.ndarray:
+    """与 ev 同序的向量矩阵（float32）。缺任何一个事件都报错。roots：数据集 → 嵌入根目录；(数据集, 编码器, 文本类型) 单独指定时优先。"""
     out = None
     for (d,), g in ev.with_row_index("_i").group_by("dataset", maintain_order=True):
-        rows, emb = load_embeddings(roots[d] / encoder / text_type, set(g["doc_id"]))
+        rows, emb = load_embeddings(roots.get((d, encoder, text_type)) or roots[d] / encoder / text_type, set(g["doc_id"]))
         j = g.select("_i", "doc_id").join(rows, on="doc_id", how="left", maintain_order="left")
         if j["row"].null_count():
             raise ValueError(f"{d} {encoder}/{text_type}: {j['row'].null_count()} events have no embedding, e.g. {j.filter(pl.col('row').is_null())['doc_id'].head(3).to_list()}")
@@ -203,7 +203,7 @@ def features(X: np.ndarray, ev: pl.DataFrame, history: bool, peers: bool) -> tup
     return X, info
 
 
-def run(ev: pl.DataFrame, config: dict, train: tuple[str, ...], score: str, years, roots: dict[str, Path], target: str = "ret_d0", y: np.ndarray | None = None, n_shuffles: int = 0, seed: int = 0,
+def run(ev: pl.DataFrame, config: dict, train: tuple[str, ...], score: str, years, roots: dict, target: str = "ret_d0", y: np.ndarray | None = None, n_shuffles: int = 0, seed: int = 0,
         refit: bool = True, blocks: list[tuple[str, tuple[int, ...]]] | None = None, control: bool = False, min_month: int = MIN_MONTH) -> tuple[pl.DataFrame, dict]:
     """返回 (分数表, 报告)。n_shuffles > 0 时只出打乱后的分数，不出真实的。y：另外给目标值（训练时不能用的行为 NaN）。
     分数表：event_id、datetime、instrument、test_year、lead，以及 v、v_fixed（安慰剂为 p00、p01、…）。
@@ -236,8 +236,9 @@ def run(ev: pl.DataFrame, config: dict, train: tuple[str, ...], score: str, year
     return pl.concat(frames), report
 
 
-def embedding_roots(datasets: tuple[str, ...]) -> dict[str, Path]:
-    return {d: Path(load_paths(d)["round2"]["emb_dir"]) for d in datasets}
+def embedding_roots(datasets: tuple[str, ...]) -> dict:
+    """第二轮的嵌入目录；LLaMA3 的 512 token 向量用第一轮的，不重复嵌入。"""
+    return {d: Path(load_paths(d)["round2"]["emb_dir"]) for d in datasets} | {(r2c.SP500, "llama3_base", "head"): Path(load_paths(r2c.SP500)["emb_dir"]) / "llama3_base" / "head"}
 
 
 def in_years(ev: pl.DataFrame, last: int) -> pl.DataFrame:
