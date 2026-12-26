@@ -121,9 +121,10 @@ def fetch_batch(yf_syms: list[str], start: str, end: str) -> dict[str, pd.DataFr
 
 
 def download(tickers: list[str], out_dir: Path, start: str, end: str, batch: int = BATCH, sleep: float = SLEEP,
-             retries: int = RETRIES, intervals: Intervals | None = None) -> dict:
-    """下载缺少的 CSV。intervals 给出时，残片按失败处理。"""
-    aliases, valid_from, intervals = load_aliases(), load_valid_from(), intervals or {}
+             retries: int = RETRIES, intervals: Intervals | None = None, own_codes: bool = False) -> dict:
+    """下载缺少的 CSV。intervals 给出时，残片按失败处理。
+    own_codes：代码都是 SEC 现用代码（第二轮的中小盘），不套用标普 500 历史代码的别名和起始日，否则会取到别家公司。"""
+    aliases, valid_from, intervals = ({}, {}, intervals or {}) if own_codes else (load_aliases(), load_valid_from(), intervals or {})
     out_dir.mkdir(parents=True, exist_ok=True)
     todo = [t for t in tickers if not ((out_dir / f"{t}.csv").exists() and (out_dir / f"{t}.csv").stat().st_size > 100)]
     print(f"{len(tickers)} tickers, {len(tickers) - len(todo)} cached, {len(todo)} to download", flush=True)

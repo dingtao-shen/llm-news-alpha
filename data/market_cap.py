@@ -160,7 +160,9 @@ def daily_market_cap(prices: pd.DataFrame, rec: pd.DataFrame | None) -> pd.DataF
     return p[["date", "shares", "mcap", "adv20"]]
 
 
-def run(client: SecClient, prices_dir: Path, cik_map: Path, sec_dir: Path, outp: Path, res: Path, start: str, only: set[str] | None = None) -> pd.DataFrame:
+def run(client: SecClient, prices_dir: Path, cik_map: Path, sec_dir: Path, outp: Path, res: Path, start: str, only: set[str] | None = None,
+        aliases: dict[str, str] | None = None) -> pd.DataFrame:
+    """aliases：默认用标普 500 的历史代码表；第二轮的中小盘传空表。价格目录自带 _meta/splits.csv（付费价格）时用它，不查 yfinance。"""
     if not cik_map.exists():
         raise FileNotFoundError(f"{cik_map} is missing; run `make cik-map` first")
     spans = price_spans(prices_dir)
@@ -178,10 +180,12 @@ def run(client: SecClient, prices_dir: Path, cik_map: Path, sec_dir: Path, outp:
     no_facts = [c for c in ciks if facts[c] is None]
     print(f"companyfacts for {len(ciks) - len(no_facts)}/{len(ciks)} CIKs ({time.time() - t0:.0f}s)", flush=True)
 
-    aliases = load_aliases()
+    aliases = load_aliases() if aliases is None else aliases
     last_day = max(b for _, b in spans.values())
     sp_file = sec_dir / f"splits_yfinance_{last_day}.csv"
-    if sp_file.exists():
+    if (own := prices_dir / "_meta" / "splits.csv").exists():
+        splits = pd.read_csv(own, parse_dates=["date"])
+    elif sp_file.exists():
         splits = pd.read_csv(sp_file, parse_dates=["date"])
     else:
         splits = fetch_splits(sorted({to_yf(t, aliases) for t in tickers if t in windows}), "2000-01-01", (last_day + dt.timedelta(days=1)).isoformat())
