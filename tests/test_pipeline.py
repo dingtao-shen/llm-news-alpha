@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import polars as pl
@@ -65,16 +66,27 @@ def repo(tmp_path):
     cfg = yaml.safe_load((ROOT / "paths.yaml").read_text(encoding="utf-8").replace("/workspace/", f"{tmp_path}/ws/"))
     (r / "paths.yaml").write_text(yaml.safe_dump(cfg))
     (r / ".gitignore").write_text("__pycache__/\n")
-    (r / "bin/make").write_text('#!/bin/bash\nt="${!#}"; echo "$t FOREGROUND=$FOREGROUND" >> "$CALLS"; [ "$t" != "$FAIL" ]\n'); (r / "bin/make").chmod(0o755)
+    (r / "bin/make").write_text('#!/bin/bash\nt="${!#}"; echo "$t FOREGROUND=$FOREGROUND" >> "$CALLS"\n[ "$t" != "${SLOW:-}" ] || sleep 60\n'
+                                '[ "$t" != reaction-ablation ] || [ -z "${GATE_2A:-}" ] || { mkdir -p results/round2; echo "$GATE_2A" > results/round2/reaction_sp500.json; }\n[ "$t" != "$FAIL" ]\n')
+    (r / "bin/make").chmod(0o755)
     git = lambda *a: subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
     git("init", "-q"); git("add", "-A"); git("commit", "-qm", "x")
 
-    def stage(name, fail=""):
+    def start(name, calls, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("DATASET", "PATHS_FILE", "DRY_RUN")} | {"PATH": f"{r / 'bin'}:{os.environ['PATH']}", "PY": sys.executable, "CALLS": str(calls), "FAIL": ""} | extra
+        return subprocess.Popen(["bash", "models/run_downstream.sh", name], cwd=r, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)      # 与 run_bg.sh 的 setsid 相同
+
+    def stage(name, fail="", **extra):
         calls = tmp_path / "calls"; calls.unlink(missing_ok=True)
-        env = {k: v for k, v in os.environ.items() if k not in ("DATASET", "PATHS_FILE", "DRY_RUN")} | {"PATH": f"{r / 'bin'}:{os.environ['PATH']}", "PY": sys.executable, "CALLS": str(calls), "FAIL": fail}
-        p = subprocess.run(["bash", "models/run_downstream.sh", name], cwd=r, env=env, capture_output=True, text=True)
-        return p, [x.split()[0] for x in calls.read_text().splitlines()] if calls.exists() else []
+        p = start(name, calls, FAIL=fail, **extra); out, err = p.communicate(timeout=60)
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err), [x.split()[0] for x in calls.read_text().splitlines()] if calls.exists() else []
+    stage.start = start
+    stage.commit = lambda: (git("add", "-A"), git("commit", "-qm", "g"))
     return r, tmp_path / "ws", stage
+
+
+def gate_2a(ok: bool) -> str:
+    return json.dumps({"gate_2a": {"ic": 0.13, "threshold": 0.12, "ic_ok": True, "placebo_mean": 0.0, "placebo_ok": ok}})
 
 
 def test_a_stage_runs_its_targets_in_order_and_stops_at_a_failure(repo):
@@ -92,13 +104,60 @@ def test_round_two_stages_choose_their_data_set(repo):
     assert stage("r2a")[1] == ["universe-smid-free", "prices-smid-free", "pool-smid"] and stage("r2b")[1] == ["edgar-index", "edgar-download", "edgar-parse"]
     f = ws / "data/round2/edgar8k_smid/quarters.parquet"; f.parent.mkdir(parents=True); f.touch()
     assert stage("r2a")[1] == ["universe-smid-free", "prices-smid-free"] and stage("r4a")[1][0] == "pool-smid"               # 免费版的股票池不会让付费版跳过
-    p, calls = stage("r3")
-    assert p.returncode != 0 and calls == [] and "gate 2B has not been passed" in p.stderr
-    g = r / "results/round2/edgar8k_smid/gate_2b.json"; g.parent.mkdir(parents=True)
-    for ok, want in ((False, []), (True, ["embed-pit-smid", "reaction-smid"])):
-        g.write_text(json.dumps({"passed": {"coverage": True, "parsed": ok}})); subprocess.run(["git", "-C", str(r), "add", "-A"], check=True); subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "g"], check=True)
-        assert stage("r3")[1] == want
     assert stage("r6")[0].returncode == 2
+
+
+@pytest.mark.parametrize("a, b, said", [(None, True, "gate 2A"), (False, True, "gate 2A"), (True, None, "gate 2B"), (True, False, "gate 2B"), (True, True, "")])
+def test_r3_waits_for_both_gates(repo, a, b, said):
+    r, _, stage = repo
+    fa, fb = r / "results/round2/reaction_sp500.json", r / "results/round2/edgar8k_smid/gate_2b.json"; fb.parent.mkdir(parents=True)
+    if a is not None:
+        fa.write_text(gate_2a(a))
+    if b is not None:
+        fb.write_text(json.dumps({"passed": {"coverage": True, "parsed": b}}))
+    stage.commit(); p, calls = stage("r3")
+    assert calls == ([] if said else ["embed-pit-smid", "reaction-smid"]) and (p.returncode == 0) is (not said) and said in p.stderr
+
+
+def wait_for(calls, target):
+    for _ in range(200):
+        if calls.exists() and target in calls.read_text():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{target} was never started")
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_r1_stops_a_running_r2_stage_only_when_gate_2a_fails(repo, tmp_path, ok):
+    r, ws, stage = repo
+    other = tmp_path / "calls_r2"; r2 = stage.start("r2b", other, SLOW="edgar-download")
+    try:
+        wait_for(other, "edgar-download"); assert int((ws / "logs/stage-r2.pid").read_text()) == r2.pid
+        p, calls = stage("r2c"); assert p.returncode == 1 and calls == [] and "still running" in p.stderr            # 同时只跑一段 R2
+        assert stage("r1", fail="reaction-ablation")[0].returncode != 0 and r2.poll() is None                         # R1 出错不算没过
+        p, calls = stage("r1", GATE_2A=gate_2a(ok)); assert calls == ["embed-pit-sp500", "reaction-ablation"]
+        if ok:
+            assert p.returncode == 0 and r2.poll() is None
+            return
+        assert p.returncode == 1 and "stopped the R2 stage" in p.stdout and r2.wait(timeout=10) != 0
+        assert "edgar-parse" not in other.read_text()
+        with pytest.raises((ProcessLookupError, PermissionError)):                                                    # 子进程也没了
+            os.killpg(r2.pid, 0)
+        stage.commit(); p, calls = stage("r2c"); assert p.returncode == 1 and calls == [] and "gate 2A has failed" in p.stderr
+    finally:
+        if r2.poll() is None:
+            os.killpg(r2.pid, 15); r2.wait(timeout=10)
+
+
+def test_a_stale_r2_process_number_is_never_killed(repo):
+    r, ws, stage = repo
+    f = ws / "logs/stage-r2.pid"; f.parent.mkdir(parents=True)
+    bystander = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        f.write_text(f"{bystander.pid}\n"); p, _ = stage("r1", GATE_2A=gate_2a(False))
+        assert p.returncode == 1 and "no R2 stage is running" in p.stdout and bystander.poll() is None
+    finally:
+        bystander.kill(); bystander.wait()
 
 
 def test_finished_steps_are_skipped(repo):

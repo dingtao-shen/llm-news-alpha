@@ -61,6 +61,7 @@ v1（FNSPID 新闻 → 次日收益的复现）在标签 `v1-fnspid` 里，这�
 - 编码器只从 `configs/encoders.yaml` 登记的版本加载，版本号和代码哈希不符就拒绝；语料截止必须早于测试年。LLaMA3 只能进 R1 的对照和 R6 的次要结果。
 - 股票池：市值 ≥ 3 亿美元、股价 ≥ 5 美元、20 日日均成交额 ≥ 200 万美元，不在标普 500 里，每季度初按当时已知的信息确定。
 - 减历史、减同业只用受理时间更早的文本；成本估计只用公告前的价格；消化速度模型只用持有期在测试年开始前结束的事件，且 v 必须是样本外预测。
+- R1 与 R2 同时跑（计划 19.2 节），都用 `make stage` 启动；判定门 2A 没过就停掉 R2，R3 要等 2A 和 2B 都通过。两边在跑时不 `git pull`，不改分段脚本。
 - `configs/text_r2.yaml` 由 `make reaction-ablation` 写一次并提交，之后不改。选择期漂移检验之前先冻结 `docs/prereg_round2.md`；确认期只从 `make confirm-r2`、`make confirm-r2-secondary` 进。
 - 付费价格的原始文件和密钥（`NASDAQ_DATA_LINK_API_KEY`，只从环境变量读）不进仓库。
 
