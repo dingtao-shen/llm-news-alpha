@@ -20,6 +20,7 @@ mlflow
 yfinance
 requests
 lxml           # filings/parse_exhibit 解析新闻稿 HTML
+bidask         # data/spread_cost 的 EDGE 价差估计；numpy、pandas 之外没有依赖
 tqdm
 pyyaml
 matplotlib

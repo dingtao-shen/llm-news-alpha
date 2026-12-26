@@ -1,0 +1,27 @@
+# 第二轮的编码器（docs/plan.md 16.4 节，2026-12-26 用户确认）。common/encoders.py 读它，检查语料截止、版本号和代码哈希。
+#   cutoff     训练语料的最后一天；必须早于测试年的 1 月 1 日
+#   role       main：主模型；late：达到 R1 的换用规则后从 2020 年起替换主模型；control：只作对照
+#   code       模型自带的 .py 文件及其 SHA-256；有它才允许 trust_remote_code
+pit4b_201312:
+  id: Diamegs/PIT-4B-201312
+  revision: 6a3b2e1a6243d1b852386b27a75d8234a7dbc064
+  cutoff: 2013-12-31
+  role: main
+  max_len: 2048
+  code: &pit_code
+    modeling_pit.py: c9f4471155688b12dd6ad48a6aabb1e77e40b9621d259d9c8e1f9fa6fef5f2d5
+    configuration_pit.py: b10a78f6de837dbbf0ac1ea4fb1fbd576a9bf66b1246ffd92ebd2f73e4989b17
+pit4b_201912:
+  id: Diamegs/PIT-4B-201912
+  revision: 2fa4c167939f4377025b0384d497605f2c020ceb
+  cutoff: 2019-12-31
+  role: late
+  max_len: 2048
+  code: *pit_code
+llama3_base:
+  id: meta-llama/Meta-Llama-3-8B
+  revision: 8cde5ca8380496c9a6cc7ef3a8b46a0372a1d920       # 第一轮用的版本（results/edgar/run_manifest.json）
+  cutoff: 2023-03-31
+  role: control
+  max_len: 2048
+  code: {}

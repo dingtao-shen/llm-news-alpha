@@ -3,6 +3,7 @@
 # 价格、Qlib、标签、市值与数据集无关。
 # v2 的产物全部写新目录，不出现任何 v1 目录（docs/plan.md 5.6 节，tests/test_paths.py 检查）。
 dataset: edgar8k
+survivor_only: false                           # true = 价格只含存活到今天的公司，models/labels_r2.py 拒绝计算公告后收益
 workspace: /workspace
 logs: /workspace/logs
 mlruns: /workspace/mlruns
@@ -44,6 +45,18 @@ pred_dir: /workspace/data/{dataset}/preds      # 接口文件 3：pred.parquet�
 pca_dir: /workspace/data/{dataset}/pca
 
 results: results                               # 仓库内，小文件进 git
+
+# 第二轮（docs/plan.md 第三部分）。第一轮的产物只读，第二轮全部写到 data/round2 和 data/edgar8k_smid* 下。
+round2:
+  companies: /workspace/data/round2/{dataset}/companies.parquet   # 公司名、SIC、行业组（data/companies.py）
+  candidates: /workspace/data/round2/{dataset}/candidates.parquet # 候选股票（data/universe_smid.py、data/prices_vendor.py）
+  quarters: /workspace/data/round2/{dataset}/quarters.parquet     # 逐季度股票池：市值、成交额、波动率、分组
+  labels: /workspace/data/round2/{dataset}/labels.parquet         # 每个主样本事件一行（models/labels_r2.py）
+  costs: /workspace/data/round2/{dataset}/costs.parquet           # 每个事件的单边成本（data/spread_cost.py）
+  emb_dir: /workspace/data/round2/emb/{dataset}                   # 嵌入分片，格式同接口文件 2
+  pred_dir: /workspace/data/round2/preds                          # 文本价值的样本外预测
+  vendor_raw: /workspace/data/round2/raw/vendor                   # 付费价格的原始文件，不进 git
+  results: results/round2
 dev_sample: /workspace/data/dev_sample_edgar   # 开发样本；Mac 上解包到 dev_data/，不进 git
 
 models:
@@ -52,3 +65,36 @@ models:
   finbert: yiyanghkust/finbert-pretrain
   minilm: sentence-transformers/all-MiniLM-L6-v2
   chronobert_prefix: manelalab/chrono-bert-v1-   # + YYYYMMDD
+
+# 按数据集覆盖上面的键（common.load_paths 合并）。中小盘有两套：免费阶段只有存活公司，付费阶段含退市股。
+# 两套共用 EDGAR 原始缓存和嵌入目录：doc_id 相同的新闻稿不重复下载、不重复嵌入。
+datasets:
+  edgar8k_smid:
+    survivor_only: true
+    raw:
+      edgar: /workspace/data/round2/raw/edgar
+      prices_csv: /workspace/data/round2/prices_free
+      universe: /workspace/data/round2/{dataset}/universe
+      membership: /workspace/data/round2/{dataset}/universe/membership.parquet
+    cik_map: /workspace/data/round2/{dataset}/universe/cik_map.parquet
+    qlib_dir: /workspace/qlib_data/us_{dataset}
+    labels: /workspace/data/round2/{dataset}/labels_v1_unused.parquet
+    sue: /workspace/data/round2/{dataset}/sue.parquet
+    market_cap: /workspace/data/round2/{dataset}/market_cap.parquet
+    sec_dir: /workspace/data/round2/raw/sec_free
+    results: results/round2/{dataset}
+  edgar8k_smid_full:
+    raw:
+      edgar: /workspace/data/round2/raw/edgar
+      prices_csv: /workspace/data/round2/prices_vendor
+      universe: /workspace/data/round2/{dataset}/universe
+      membership: /workspace/data/round2/{dataset}/universe/membership.parquet
+    cik_map: /workspace/data/round2/{dataset}/universe/cik_map.parquet
+    qlib_dir: /workspace/qlib_data/us_{dataset}
+    labels: /workspace/data/round2/{dataset}/labels_v1_unused.parquet
+    sue: /workspace/data/round2/{dataset}/sue.parquet
+    market_cap: /workspace/data/round2/{dataset}/market_cap.parquet
+    sec_dir: /workspace/data/round2/raw/sec_vendor
+    results: results/round2/{dataset}
+    round2:
+      emb_dir: /workspace/data/round2/emb/edgar8k_smid

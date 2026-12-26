@@ -58,11 +58,12 @@ def make_paths(base: dict, root: Path, run: Path) -> dict:
         if isinstance(x, dict):
             return {k: move(v) for k, v in x.items()}
         return str(run / Path(x).relative_to("/workspace")) if isinstance(x, str) and x.startswith("/workspace/") else x
-    p = move({k: v for k, v in base.items() if k not in ("workspace", "logs", "mlruns", "models", "sample")})
+    p = move({k: v for k, v in base.items() if k not in ("workspace", "logs", "mlruns", "models", "sample", "survivor_only")})
     cache = root / "cache"
     p["raw"] |= {"edgar": str(cache / "edgar"), "lm_dictionary": str(run / "lexicon.csv")}
+    p["round2"]["results"] = str(run / "results" / "round2")
     return p | {"dataset": DATASET, "sec_dir": str(cache / "sec"), "results": str(run / "results"), "sample": base["sample"] | {"prices_start": PRICES[0], "prices_end": PRICES[1]},
-                **{k: base[k] for k in ("workspace", "logs", "mlruns", "models")}}
+                **{k: base[k] for k in ("workspace", "logs", "mlruns", "models", "survivor_only")}}
 
 
 def write_yaml(path: Path, cfg: dict) -> Path:

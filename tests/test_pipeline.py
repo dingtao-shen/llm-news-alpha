@@ -174,7 +174,7 @@ def test_e2e_paths_stay_inside_the_run_and_the_cache(monkeypatch):
 
     def leaves(x):
         return [y for v in x.values() for y in leaves(v)] if isinstance(x, dict) else [x]
-    data = leaves({k: v for k, v in p.items() if k not in ("workspace", "logs", "mlruns", "models", "sample", "dataset")})
+    data = leaves({k: v for k, v in p.items() if k not in ("workspace", "logs", "mlruns", "models", "sample", "dataset", "survivor_only")})
     assert len(data) > 20 and all(x.startswith((f"{root}/run_x/", f"{root}/cache/")) for x in data)
 
 

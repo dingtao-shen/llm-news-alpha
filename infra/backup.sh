@@ -7,6 +7,7 @@
 # 缺任何一项都报错退出；同一天的包已存在时不覆盖。
 # 用法：make backup，或 make backup BACKUP_REMOTE=r2:llm-news-alpha
 set -euo pipefail
+export COPYFILE_DISABLE=1          # macOS 的 tar 不要把扩展属性打成 ._ 文件（单元测试在 Mac 上跑）
 cd "$(dirname "$0")/.."
 REMOTE=${1:-}
 PY=${PY:-/workspace/venv-main/bin/python}
