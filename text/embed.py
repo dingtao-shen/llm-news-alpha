@@ -5,6 +5,7 @@
 文本类型：
   head  标题 + 换行 + 叙述正文，由分词器截到 512 token（MiniLM 256，它的训练长度）；没有标题时只有正文。
   full  标题 + 完整正文，切成同样长度的块，各块按 token 数加权平均。本轮只实现，不运行。
+  head2048  同 head，截到 2,048 token（第二轮）。
 输出：<emb_dir>/<model>/<text_type>/part-NNNNN.parquet：doc_id string, emb fixed_size_list<float16, H>；_meta.json 记录模型 commit 与设置。
   已存在的分片跳过；先写 .tmp 再 os.replace，不会留下半截分片。
 分批：按 token 长度降序，len(batch) * max_len <= batch_tokens。bf16 推理，float16 落盘；含特殊 token 一起做均值池化。
@@ -14,6 +15,8 @@
 增量：--delta <tag> 只嵌入该目录还没有的 doc_id，分片名 delta-<tag>-part-NNNNN.parquet，与原分片并存。
 试跑：python -m text.embed --model minilm --text-type head --limit 200 --out <dir> --verify-readback
 放量：make embed-all（text/embed_all.py）
+第二轮：--round2。--model 取 configs/encoders.yaml 的键，只嵌入主文档，写 paths.round2.emb_dir；权重和模型自带代码都从核对过版本号与哈希的
+  本地快照加载，核对不过就拒绝（common/encoders.py）。放量用 text/embed_r2.py。
 """
 from __future__ import annotations
 
@@ -39,9 +42,10 @@ from common.periods import chronobert_years
 from filings.sources.edgar8k import DOCS_ROW_GROUP
 from text.batching import make_batches, padded_tokens, shard_name
 
-TEXT_TYPES = ("head", "full")
+TEXT_TYPES = ("head", "full", "head2048")
 HEAD_CHARS = 8000          # 512 token 约 2,000–2,500 字符；多留余量后再交给分词器截断
-MAX_LEN, MAX_LEN_DEFAULT = {"minilm": 256}, 512
+TEXT_CHARS = {"head": HEAD_CHARS, "head2048": 4 * HEAD_CHARS}
+MAX_LEN, MAX_LEN_DEFAULT, TEXT_LEN = {"minilm": 256}, 512, {"head2048": 2048}
 SEED = 0
 
 
@@ -55,11 +59,11 @@ def existing_ids(out_dir: Path) -> set[str]:
 
 
 def doc_text(text_type: str) -> pl.Expr:
-    """模型看到的文本：标题 + 换行 + 正文；没有标题时只有正文。head 的正文先粗截到 HEAD_CHARS 字符。"""
+    """模型看到的文本：标题 + 换行 + 正文；没有标题时只有正文。除 full 外，正文先粗截到 TEXT_CHARS 字符。"""
     if text_type not in TEXT_TYPES:
         raise ValueError(text_type)
     title, body = pl.col("title").fill_null(""), pl.col("body").fill_null("")
-    body = body.str.slice(0, HEAD_CHARS) if text_type == "head" else body
+    body = body.str.slice(0, TEXT_CHARS[text_type]) if text_type in TEXT_CHARS else body
     return pl.when(title == "").then(body).otherwise(pl.concat_str([title, pl.lit("\n"), body])).alias("text")
 
 
@@ -69,10 +73,12 @@ def source_stamp(docs: Path) -> dict:
 
 
 def build_inputs(docs: Path, text_type: str, out: Path, shard_size: int, limit: int | None = None,
-                 years: tuple[int, int] | None = None, exclude_ids: set[str] | None = None) -> int:
+                 years: tuple[int, int] | None = None, exclude_ids: set[str] | None = None, main_only: bool = False) -> int:
     """docs.parquet → (doc_id, text) 输入表，按 doc_id 排序、行组 = shard_size。返回行数；0 行时不写文件。
     years 按受理年份（UTC）取；事件日不早于受理日，所以事件日在 Y 年之内的文档都在 [.., Y] 里。"""
     lf = pl.scan_parquet(str(docs))
+    if main_only:
+        lf = lf.filter(pl.col("is_main"))
     if years:
         lf = lf.filter(pl.col("ts_utc").dt.year().is_between(*years))
     if exclude_ids is not None:
@@ -104,6 +110,36 @@ def local_commit(model_id: str) -> str | None:
     from huggingface_hub.constants import HF_HUB_CACHE
     ref = Path(HF_HUB_CACHE) / f"models--{model_id.replace('/', '--')}" / "refs" / "main"
     return ref.read_text().strip() if ref.exists() else None
+
+
+class CausalEncoder:
+    """把只有 CausalLM 接口的模型（PIT-4B）包成 embed_shard 要的样子：取最终归一化之后的末层向量，不算整段的词表输出。"""
+
+    def __init__(self, model):
+        from types import SimpleNamespace
+        self.model, self.config = model, SimpleNamespace(hidden_size=model.config.n_embd)
+
+    def __call__(self, input_ids, attention_mask):
+        from types import SimpleNamespace
+        out = self.model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False, output_hidden_states=True, logits_to_keep=1)
+        return SimpleNamespace(last_hidden_state=out.hidden_states[-1])
+
+
+def load_encoder(e, dtype: str = "bf16"):
+    """第二轮：从核对过的本地快照加载。只有登记了代码哈希的模型才允许运行它自带的代码。"""
+    from huggingface_hub.constants import HF_HUB_CACHE
+    from common.encoders import check_snapshot
+    folder = str(check_snapshot(e, Path(HF_HUB_CACHE)))
+    if not e.code:
+        return load_model(folder, dtype)
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    assert torch.cuda.is_available(), "CUDA not available"
+    torch.manual_seed(SEED)
+    tok = AutoTokenizer.from_pretrained(folder); tok.padding_side = "right"
+    model = AutoModelForCausalLM.from_pretrained(folder, trust_remote_code=True, dtype={"bf16": torch.bfloat16, "fp32": torch.float32}[dtype]).to("cuda").eval()
+    print(f"model {e.id}@{e.revision[:7]} ({type(model).__name__}, {dtype}), gpu mem {torch.cuda.memory_allocated() / 1e9:.2f} GB, hidden {model.config.n_embd}", flush=True)
+    return tok, CausalEncoder(model)
 
 
 def load_model(model_id: str, dtype: str = "bf16"):
@@ -231,22 +267,30 @@ def main() -> None:
     ap.add_argument("--max-batch", type=int, default=1024)
     ap.add_argument("--max-pad-ratio", type=float, default=1.25, help="批内 padded/real token 上限")
     ap.add_argument("--verify-readback", action="store_true")
+    ap.add_argument("--round2", action="store_true", help="第二轮的编码器与输出目录，只嵌入主文档")
     ap.add_argument("--delta", default=None, metavar="TAG", help="只嵌入该目录尚无嵌入的 doc_id，分片名 delta-<TAG>-part-NNNNN.parquet")
     args = ap.parse_args()
 
     if args.limit and not args.out:
         raise SystemExit("--limit 只用于试跑，必须同时指定 --out（否则会把截断的输入表写进正式 emb_dir）")
     paths = load_paths()
-    if args.model == "chronobert":
+    enc = None
+    if args.round2:
+        from common.encoders import encoders
+        enc = encoders()[args.model]
+        model_id, model_key = enc.id, enc.key
+    elif args.model == "chronobert":
         assert args.version and len(args.version) == 8, "chronobert 需要 --version YYYYMMDD"
         model_id, model_key = paths["models"]["chronobert_prefix"] + args.version, f"chronobert-{args.version}"
     else:
         model_id, model_key = paths["models"][args.model], args.model
-    max_len = args.max_len or MAX_LEN.get(args.model, MAX_LEN_DEFAULT)
+    max_len = args.max_len or TEXT_LEN.get(args.text_type) or MAX_LEN.get(args.model, MAX_LEN_DEFAULT)
+    if enc and max_len > enc.max_len:
+        raise SystemExit(f"{enc.key} reads at most {enc.max_len} tokens")
     chunk = args.text_type == "full"
     years = tuple(args.years) if args.years else chronobert_years(args.version) if args.model == "chronobert" else None
     docs = Path(args.docs or paths["filings"]["docs"])
-    emb_root = Path(args.out or paths["emb_dir"])
+    emb_root = Path(args.out or (paths["round2"]["emb_dir"] if enc else paths["emb_dir"]))
     out_dir = emb_root / model_key / args.text_type
     out_dir.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(ncpu())
@@ -257,7 +301,7 @@ def main() -> None:
     if not inputs.exists():
         t0 = time.time()
         exclude = existing_ids(out_dir) if args.delta else None
-        n = build_inputs(docs, args.text_type, inputs, args.shard_size, args.limit, years, exclude)
+        n = build_inputs(docs, args.text_type, inputs, args.shard_size, args.limit, years, exclude, main_only=enc is not None)
         print(f"inputs {inputs}: {n:,} rows in {time.time() - t0:.1f}s" + (f" (excluded {len(exclude):,} existing)" if exclude is not None else ""), flush=True)
         if n == 0:
             print("nothing to embed"); return
@@ -270,13 +314,13 @@ def main() -> None:
     if not todo:
         return
 
-    tok, model = load_model(model_id, args.dtype)
+    tok, model = load_encoder(enc, args.dtype) if enc else load_model(model_id, args.dtype)
     meta = {
-        "model_key": model_key, "model_id": model_id, "model_commit": local_commit(model_id), "years": years,
+        "model_key": model_key, "model_id": model_id, "model_commit": enc.revision if enc else local_commit(model_id), "years": years,
         "hidden_size": model.config.hidden_size, "model_class": type(model).__name__,
         "dtype_infer": {"bf16": "bfloat16", "fp32": "float32"}[args.dtype], "dtype_store": "float16",
         "pooling": "masked mean of last_hidden_state", "add_special_tokens": True, "padding_side": "right",
-        "pad_token": tok.pad_token, "max_len": max_len, "text_type": args.text_type, "head_chars": HEAD_CHARS,
+        "pad_token": tok.pad_token, "max_len": max_len, "text_type": args.text_type, "head_chars": TEXT_CHARS.get(args.text_type),
         "shard_size": args.shard_size, "batch_tokens": args.batch_tokens, "max_batch": args.max_batch, "max_pad_ratio": args.max_pad_ratio,
         "inputs": str(inputs), "n_rows": n_rows, "n_shards": n_shards, "seed": SEED, "limit": args.limit,
         "transformers": __import__("transformers").__version__, "torch": torch.__version__,
