@@ -80,6 +80,25 @@ def ridge_path(XtX, Xsum, Xty, ysum, n, lambdas):
     return betas, intercepts, w
 
 
+def centred_trace(st: dict[str, np.ndarray]) -> float:
+    """trace(S)/P：λ 网格的单位。"""
+    n, mu = int(st["n"]), st["Xsum"] / st["n"]
+    return float((np.trace(st["XtX"]) - n * mu @ mu) / len(mu))
+
+
+def solve(st: dict[str, np.ndarray], lambdas: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """每个目标列各用一个 λ 的中心化 Ridge（第二轮选完 λ 之后的重新拟合）。lambdas：L。返回 beta（P×L）、截距（L）。"""
+    from scipy.linalg import cho_factor, cho_solve
+    n = int(st["n"]); mu, ybar = st["Xsum"] / n, st["ysum"] / n
+    S, s = st["XtX"] - n * np.outer(mu, mu), st["Xty"] - n * np.outer(mu, ybar)
+    beta, diag = np.empty_like(s), np.diag_indices_from(S)
+    for lam in np.unique(lambdas):
+        A = S.copy(); A[diag] += lam
+        at = lambdas == lam
+        beta[:, at] = cho_solve(cho_factor(A, lower=True, overwrite_a=True), s[:, at])
+    return beta, ybar - mu @ beta
+
+
 def predict(X: np.ndarray, beta: np.ndarray, intercept: float) -> np.ndarray:
     return X @ beta + intercept
 
