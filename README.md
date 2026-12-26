@@ -1,12 +1,16 @@
 # llm-news-alpha · 分支 `edgar-pead`
 
-**结论：零结果。** 在选择期（2020–2023 年），财报新闻稿的文本能解释公告当天的价格反应，但看不出它能预测之后的漂移。判定门 B1 不通过，确认期（2024 年起）没有动用。一页总结见 [results/edgar/summary.md](results/edgar/summary.md)。
+**项目已于 2026-12-27 停止。** 全部尝试、停止的理由、已知的错误和可以复用的部分，见 [收尾总结](docs/final_summary.md)。
+
+**第一轮的结论：零结果。** 在选择期（2020–2023 年），财报新闻稿的文本能解释公告当天的价格反应，但看不出它能预测之后的漂移。判定门 B1 不通过，确认期（2024 年起）没有动用。一页总结见 [results/edgar/summary.md](results/edgar/summary.md)。
 
 **研究问题**：在 S&P 500 内，公司提交给 SEC 的财报新闻稿（8-K Item 2.02 的 Exhibit 99.1）里，是否有公告后第 2–60 个交易日尚未反映到价格的信息。做法是用新闻稿文本预测公告窗口的超额收益，把样本外预测值当作"文本意外"，再检验它能否预测之后的漂移。
 
 - 计划、判定门与每一步的验收标准：[docs/plan.md](docs/plan.md)
 - 进度记录：[docs/worklog.md](docs/worklog.md)
 - 工作约定：[CLAUDE.md](CLAUDE.md)
+
+第二轮（把股票池换成中小盘，计划第 14–24 节）只写了代码和单元测试，没有跑过实验，没有结果；其中的成本公式有已知错误，使用前先看收尾总结第 4 节。
 
 v1（用 FNSPID 新闻复现 Chen, Kelly & Xiu《Expected Returns and Large Language Models》）已经完成，代码、结果和研究报告都在标签 [`v1-fnspid`](https://github.com/dingtao-shen/llm-news-alpha/tree/v1-fnspid)。
 
