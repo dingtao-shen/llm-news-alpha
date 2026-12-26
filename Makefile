@@ -13,10 +13,16 @@ BG := bash infra/run_bg.sh
         labels sue baselines \
         embed-all bow aggregate ridge-all \
         selection prereg-freeze confirm confirm-secondary backtest robustness \
-        run-manifest fetch-models seed-v2 leak-check stage backup e2e-small
+        run-manifest fetch-models seed-v2 leak-check stage backup e2e-small \
+        fetch-models-r2 run-manifest-r2 e2e-small-r2 quarters-sp500 labels-r2 \
+        embed-pit-sp500 reaction-ablation \
+        universe-smid-free prices-smid-free pool-smid ingest-report-r2 embed-pit-smid reaction-smid \
+        vendor-trial prices-vendor embed-pit-smid-full spread-cost \
+        speed-design prereg-r2-draft prereg-r2-freeze drift-selection \
+        embed-llama-smid confirm-r2 confirm-r2-secondary
 
 help:  ## 列出所有目标
-	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-17s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-21s %s\n", $$1, $$2}'
 
 # ---------------------------------------------------------------- 模块 0：环境（Pod）
 bootstrap:  ## [Pod] 重新执行 bootstrap（拉代码、更新 venv）
@@ -157,3 +163,84 @@ e2e-small:  ## [Pod] 小样本端到端：20 只股票、2 年，真实命令走
 
 test:  ## [Mac/Pod] 单元测试
 	python -m pytest -q
+
+# ================================================================ 第二轮（docs/plan.md 第 19 节）
+# 数据集：默认是标普 500；中小盘免费阶段加 DATASET=edgar8k_smid，含退市股的加 DATASET=edgar8k_smid_full。
+# 第一轮的 edgar-index、edgar-download、edgar-parse、events、ts-check、sue 换 DATASET 就能用在中小盘上。
+SMID_FREE := edgar8k_smid
+SMID_FULL := edgar8k_smid_full
+
+fetch-models-r2:  ## [Pod] R0 · 后台：按固定版本下载 PIT-4B 两版与 LLaMA3，核对模型自带代码的哈希（在 e2e-small-r2 之前）
+	$(BG) fetch-models-r2 $(PY) infra/run_manifest.py --fetch --round2
+
+run-manifest-r2:  ## [Pod] R0 · 代码提交、依赖版本、三个编码器的版本与代码哈希 → results/round2/run_manifest.json
+	$(PY) infra/run_manifest.py --round2
+
+e2e-small-r2:  ## [Pod] R0 · 第二轮小样本端到端：合成数据，几分钟；要 GPU（只用来试嵌入）
+	$(PY) infra/e2e_small_r2.py
+
+quarters-sp500:  ## [Pod] R0 · 标普 500 的公司信息、行业和逐季度分组
+	$(PY) -m data.quarters
+
+labels-r2:  ## [Pod] R0 · 第二轮标签，并从 CSV 独立重算 200 个事件核对；中小盘用 DATASET 指定
+	$(PY) -m models.labels_r2
+	$(PY) -m models.labels_r2 --verify
+
+embed-pit-sp500:  ## [Pod] R1 · 后台：标普 500 主文档，PIT-4B 两版与 LLaMA3；可断点续跑
+	$(BG) embed-pit-sp500 $(PY) -m text.embed_r2
+
+reaction-ablation:  ## [Pod] R1 · 后台：T0–T9 逐项比较公告日反应，写 configs/text_r2.yaml，判定门 2A；跑完停下汇报
+	$(BG) reaction-ablation $(PY) -m analysis.reaction
+
+universe-smid-free:  ## [Pod] R2 · 中小盘候选公司：SEC 现用代码表 + 申报历史
+	DATASET=$(SMID_FREE) $(PY) -m data.universe_smid candidates
+
+prices-smid-free:  ## [Pod] R2 · 后台：yfinance 下载候选公司的价格，可断点续跑
+	DATASET=$(SMID_FREE) $(BG) prices-smid-free $(PY) -m data.universe_smid prices
+
+pool-smid:  ## [Pod] R2 · 后台：市值，再按季度初的信息生成股票池；R4 用 DATASET=edgar8k_smid_full
+	DATASET=$(or $(DATASET),$(SMID_FREE)) $(BG) pool-smid $(PY) -m data.universe_smid market-cap pool
+
+ingest-report-r2:  ## [Pod] R2 · 中小盘接入报告与判定门 2B；R4 用 DATASET=edgar8k_smid_full
+	DATASET=$(or $(DATASET),$(SMID_FREE)) $(PY) -m filings.ingest_report
+
+embed-pit-smid:  ## [Pod] R3 · 后台：中小盘主文档，按 configs/text_r2.yaml 选定的编码器
+	DATASET=$(SMID_FREE) $(BG) embed-pit-smid $(PY) -m text.embed_r2
+
+reaction-smid:  ## [Pod] R3 · 后台：中小盘公告日反应、训练集 U1–U4，判定门 2C；跑完停下汇报。R4 用 DATASET=edgar8k_smid_full
+	DATASET=$(or $(DATASET),$(SMID_FREE)) $(BG) reaction-smid $(PY) -m analysis.reaction --smid
+
+vendor-trial:  ## [Pod] R4 · 付费价格：代码表，再取 50 只退市股和 50 只在市股核对（要用户放好的密钥）
+	DATASET=$(SMID_FULL) $(PY) -m data.prices_vendor tickers
+	DATASET=$(SMID_FULL) $(PY) -m data.prices_vendor trial
+
+prices-vendor:  ## [Pod] R4 · 后台：付费价格全量，并与 yfinance 比较（vendor-trial 核对过之后）
+	DATASET=$(SMID_FULL) $(BG) prices-vendor $(PY) -m data.prices_vendor prices
+
+embed-pit-smid-full:  ## [Pod] R4 · 后台：只补还没有嵌入的新闻稿（主要是退市公司）
+	DATASET=$(SMID_FULL) $(BG) embed-pit-smid-full $(PY) -m text.embed_r2 --delta vendor
+
+spread-cost:  ## [Pod] R4 · 每个事件的单边成本，标普 500 和含退市股的中小盘各一份
+	DATASET=edgar8k $(PY) -m data.spread_cost
+	DATASET=$(SMID_FULL) $(PY) -m data.spread_cost
+
+speed-design:  ## [Pod] R5 · 用 2018–2019 年选两步版本或简单版本
+	$(PY) -m analysis.drift_r2 design
+
+prereg-r2-draft:  ## [Pod] R5 · 写 docs/prereg_round2.md 草稿；跑完停下，交用户确认
+	$(PY) -m analysis.drift_r2 draft
+
+prereg-r2-freeze:  ## R5 · 用户确认主规格之后：冻结 docs/prereg_round2.md（之后还要提交）
+	$(PY) -m analysis.prereg freeze --round2
+
+drift-selection:  ## [Pod] R5 · 选择期漂移，一次出齐，判定门 2D；要求预注册已冻结并提交；跑完停下汇报
+	$(PY) -m analysis.drift_r2 selection
+
+confirm-r2:  ## [Pod] R6 · 确认期只评估主规格一次，判定门 2E；要求 2D 通过
+	$(PY) -m analysis.drift_r2 confirm
+
+embed-llama-smid:  ## [Pod] R6 · 后台：中小盘的 LLaMA3 嵌入；只在 R1 把它列为次要规格时才能跑
+	DATASET=$(SMID_FULL) $(BG) embed-llama-smid $(PY) -m text.embed_r2 --llama3
+
+confirm-r2-secondary:  ## [Pod] R6 · 确认期次要结果；要先跑完 confirm-r2 并提交动用记录
+	$(PY) -m analysis.drift_r2 secondary

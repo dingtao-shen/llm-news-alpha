@@ -200,13 +200,14 @@ STEPS = {"candidates": step_candidates, "prices": step_prices, "market-cap": ste
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("step", choices=list(STEPS))
-    step, paths = ap.parse_args().step, load_paths()
+    ap.add_argument("step", nargs="+", choices=list(STEPS), help="可以给几步，依次执行")
+    todo, paths = ap.parse_args().step, load_paths()
     if paths["dataset"] not in (r2c.SMID_FREE, r2c.SMID) and not paths["dataset"].endswith("_e2e_r2"):
         raise SystemExit(f"DATASET={paths['dataset']} is not a small-cap dataset; use DATASET={r2c.SMID_FREE} or {r2c.SMID}")
-    if step in ("candidates", "prices") and not paths["survivor_only"]:
+    if {"candidates", "prices"} & set(todo) and not paths["survivor_only"]:
         raise SystemExit("this dataset takes its candidates and prices from the vendor; run data.prices_vendor")
-    STEPS[step](paths)
+    for step in todo:
+        STEPS[step](paths)
 
 
 if __name__ == "__main__":

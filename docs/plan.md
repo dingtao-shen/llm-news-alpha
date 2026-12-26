@@ -970,16 +970,18 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 用户确认本部分后开始。在本地或 Pod 上写都可以；本地只跑用手写小例子的单元测试。文件名和目标名是计划，实现时可以调整。
 
+**状态：代码已于 2026-12-26 在本地写完，单元测试通过；没有连接 Pod，没有跑任何实验。** 与计划不同的地方见附录 G。
+
 | 步骤 | 内容 | 主要文件 | 验收 |
 | --- | --- | --- | --- |
 | K0 | 补齐 Mac 测试环境（`lxml`、`statsmodels` 已在 `requirements-dev.txt`，本机没装）；依赖加 `bidask` | `requirements-*.txt` | Mac 上现有单元测试全部通过 |
 | K1 | 第二轮的路径与数据集名 `edgar8k_smid`；全部写新目录，第一轮产物只读；把第 23 节确认的规则写进 `CLAUDE.md` | `paths.yaml`、`CLAUDE.md` | 路径测试覆盖第一轮目录 |
-| K2 | 中小盘股票池：免费版与付费版两种来源，同一输出格式；价格接入；成本估计 | `data/universe_smid.py`、`data/prices_vendor.py`、`data/spread_cost.py` | 季度初点时可得的测试；手写价格序列核对 |
+| K2 | 中小盘股票池：免费版与付费版两种来源，同一输出格式；价格接入；成本估计 | `data/universe_smid.py`、`data/prices_vendor.py`、`data/quarters.py`、`data/panel.py`、`data/spread_cost.py` | 季度初点时可得的测试；手写价格序列核对 |
 | K3 | 接入改为按任意 CIK 名单运行，并保留行业代码 | `filings/sources/edgar8k.py`、`filings/events.py` | S&P 500 名单上输出与第一轮逐字节一致 |
 | K4 | 第二轮标签、行业 × 市值基准、退市处理；免费数据拒绝计算公告后收益 | `models/labels_r2.py` | 窗口端点、基准、退市、拒绝逻辑的测试 |
-| K5 | PIT-4B 两个版本与 `head2048` 文本类型（LLaMA3 也支持）；`fetch-models` 按固定版本下载，并放行模型自带的 `.py` 文件；减历史、减同业 | `text/embed.py`、`text/novelty.py`、`infra/run_manifest.py`、`paths.yaml` | 只用更早文本的测试；编码器截止晚于测试年时拒绝；版本号和代码哈希不符时拒绝 |
-| K6 | 重新拟合、合并训练、分组缩放、消化速度模型 | `models/ridge_suffstats.py`、`models/speed.py` | 合成数据能恢复已知的 δ；训练窗口不重叠 |
-| K7 | 反应评估、漂移评估、第二轮的预注册与确认期锁、分段编排、小样本端到端 | `analysis/reaction.py`、`analysis/drift_r2.py`、`analysis/prereg.py`、`models/run_downstream.sh`、`Makefile` | 锁的测试；`make help` 与第 19 节一一对应 |
+| K5 | PIT-4B 两个版本与 `head2048` 文本类型（LLaMA3 也支持）；按固定版本下载，并放行模型自带的 `.py` 文件；减历史、减同业 | `text/embed.py`、`text/embed_r2.py`、`text/novelty.py`、`infra/run_manifest.py`、`configs/encoders.yaml` | 只用更早文本的测试；编码器截止晚于测试年时拒绝；版本号和代码哈希不符时拒绝 |
+| K6 | 重新拟合、合并训练、分组缩放、消化速度模型 | `models/value.py`、`models/speed.py`、`models/text_config.py` | 合成数据能恢复已知的 δ；训练窗口不重叠 |
+| K7 | 反应评估、漂移评估、第二轮的预注册与确认期锁、分段编排、小样本端到端 | `analysis/reaction.py`、`analysis/drift_r2.py`、`analysis/prereg.py`、`infra/e2e_small_r2.py`、`models/run_downstream.sh`、`Makefile` | 锁的测试；`make help` 与第 19 节一一对应 |
 
 - PIT-4B 要用 `trust_remote_code` 运行模型作者写的代码。下载时固定版本，核对两个代码文件的 SHA-256（[A] 给出的开头是 `c9f44711` 和 `b10a78f6`；2026-12-26 核对过，2013 年版和 2019 年版的两个文件都与此一致），通读代码后再运行。[A] 用的是 transformers 4.48.3，在 `venv-main` 的版本上先核对能否正常加载。
 - **完成后停下汇报**，用户确认后连接 Pod 进入第 19 节。
@@ -1002,7 +1004,8 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 - 第 8.1 节的规则全部适用：工作区干净、记录提交哈希、长任务走 `run_bg.sh`、不覆盖已有产物、改了上游就从受影响的最早一步重跑。
 - 结果写 `results/round2/`，第一轮的 `results/edgar/` 不动。
-- 下面的 `make` 目标由 K7 实现，目前还不存在。
+- 三个数据集：标普 500 是 `edgar8k`；中小盘免费阶段是 `edgar8k_smid`，只有存活公司；含退市股的是 `edgar8k_smid_full`。后两个的结果各在 `results/round2/<数据集>/` 下。命令前加 `DATASET=` 切换，表里的第二轮目标没写就不用加。
+- 中间不需要人判断的几步可以用 `make stage STAGE=<段>` 串起来跑，段名见 `models/run_downstream.sh`：`r1`、`r2a`–`r2c`、`r3`、`r4a`、`r4b`、`r5`。
 
 ### 19.2 分几次连接 Pod
 
@@ -1018,12 +1021,13 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 ### R0：检查与修复
 
-1. `make check-env`、`make test`、`make e2e-small-r2`；卷的剩余空间不少于 90 GB（估算现在剩约 100 GB，以控制台为准；不够就请用户决定扩容还是清理）。
-2. `make run-manifest-r2`：记录提交、依赖版本、两个 PIT-4B 版本与 LLaMA3 的版本号、代码文件哈希。
-3. 替换 `prices_v2` 里 ADT、EMC、NE、SE、STI、TE 六只属于别家公司的价格。**会覆盖已有文件，先问用户。**
-4. `make labels-r2`：S&P 500 的新标签。用价格 CSV 重算 200 个事件核对。
+1. `make bootstrap`（装上新依赖 `bidask`，再 `make lock` 并提交）、`make check-env`、`make test`。卷的剩余空间不少于 90 GB（估算现在剩约 100 GB，以控制台为准；不够就请用户决定扩容还是清理）。
+2. `make fetch-models-r2`：下载两个 PIT-4B 版本，核对版本号与代码哈希；通读两个代码文件。然后 `make e2e-small-r2`：合成数据走完整条链路，并实际加载三个编码器各嵌入 64 份。PIT-4B 加载不了就在这里停下。
+3. `make run-manifest-r2`：记录提交、依赖版本、两个 PIT-4B 版本与 LLaMA3 的版本号、代码文件哈希。
+4. 替换 `prices_v2` 里 ADT、EMC、NE、SE、STI、TE 六只属于别家公司的价格，用 `python -m data.download_prices --refresh --replace --tickers <代码>`。**会覆盖已有文件，先列清单问用户。**
+5. `make quarters-sp500`、`make labels-r2`：S&P 500 的逐季度分组和新标签，并用价格 CSV 重算 200 个事件核对。
 
-- 产出：`results/round2/run_manifest.json`。
+- 产出：`results/round2/run_manifest.json`、`labels_check_edgar8k.json`。
 - 通过：测试全过；标签核对一致。
 
 ### R1：在 S&P 500 上定文本配置
@@ -1055,14 +1059,16 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 ### R2：中小盘免费数据接入
 
-1. `make universe-smid-free`：SEC 现用代码表 → 公司名单、行业代码、历史股数。
-2. `make prices-smid-free`：yfinance，后台分批。核对代码归属（第一轮发现过代码被别的公司接手的情况）。
-3. 按 16.2 节逐季度生成股票池，先出家数报告，与估算差得远就停下查。
-4. `make edgar-index`、`edgar-download`、`edgar-parse`、`events`，`DATASET=edgar8k_smid`。约 12–18 万次请求，按第一轮的速度约 5–7 小时。
-5. 抽 100 份解析结果人工核对；小公司的新闻稿格式更杂，事件规则需要改时在这一步定稿，只看文本，不看收益。
-6. `make ts-check`、`make ingest-report-r2`。
+以下命令都加 `DATASET=edgar8k_smid`。
 
-- 产出：`results/round2/ingest_smid.md`，含逐年家数、覆盖率、缺价格名单，并注明只有存活公司。
+1. `make universe-smid-free`：SEC 现用代码表 → 候选公司与行业代码。
+2. `make prices-smid-free`：yfinance，后台分批。核对代码归属（第一轮发现过代码被别的公司接手的情况）。
+3. `make pool-smid`：历史股数 → 市值，再按 16.2 节逐季度生成股票池，写 `universe.md`。与估算差得远就停下查。
+4. `make edgar-index`、`make edgar-download`、`make edgar-parse`。约 12–18 万次请求，按第一轮的速度约 5–7 小时。
+5. 抽 100 份解析结果人工核对；小公司的新闻稿格式更杂，事件规则需要改时在这一步定稿，只看文本，不看收益。
+6. `make events`、`make ts-check`、`make ingest-report-r2`、`make labels-r2`。
+
+- 产出：`results/round2/ingest_edgar8k_smid.md`，含逐年家数、覆盖率、缺价格名单，并注明只有存活公司。
 - **判定门 2B，停下。**
 
 ### R3：中小盘嵌入与公告日反应
@@ -1079,26 +1085,26 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 - 默认用 U3。只有 U2 的月均 IC 比 U3 高 0.005 以上且六年里至少四年更高时才换成 U2。
 - 另报：市值三分位、生物医药、盘前 / 盘后、分年；事件数从 1 万到全部的学习曲线。
-- 产出：`results/round2/reaction_smid.{md,json}`。
+- 产出：`results/round2/edgar8k_smid/reaction.{md,json}`；选定训练集的样本外文本价值写到卷上。
 - **判定门 2C，停下。** 汇报时附上第 20 节的价格源比较，由用户决定是否购买。
 
 ### R4：付费价格接入（用户购买之后）
 
 1. 用户自己完成购买和登录；密钥由用户放进 `/workspace/.secrets/env`，代码只从环境变量读。
-2. `make prices-vendor`：先取 50 只已知退市股和 50 只在市股试验，核对历史长度、复权、退市价格，再取全量。
+2. `make vendor-trial`：先取 50 只已知退市股和 50 只在市股试验，核对历史长度、复权、退市价格。没有问题再 `make prices-vendor` 取全量。
 3. 与 yfinance 重叠部分核对日收益；差异大的逐只查。
-4. `make universe-smid`：按含退市股的数据重建逐季度股票池；与免费版比较，报告幸存者偏差的大小（家数，不是收益）。
-5. 补下载退市公司的新闻稿并补嵌入（`--delta`），重跑 `events`、`labels-r2`、`reaction-smid`。
-6. `make spread-cost`：逐只逐季度的成本，报告各市值组的中位数。
-7. 数据覆盖重过判定门 2B。
+4. 以下加 `DATASET=edgar8k_smid_full`。`make pool-smid`：按含退市股的数据重建逐季度股票池；与免费版比较，报告幸存者偏差的大小（家数，不是收益）。
+5. `make edgar-index`、`make edgar-download`、`make edgar-parse`、`make events`、`make ts-check`、`make ingest-report-r2`：只会新下载退市公司的新闻稿。数据覆盖重过判定门 2B。
+6. `make labels-r2`、`make sue`、`make embed-pit-smid-full`（只补还没有嵌入的）、`make reaction-smid`。
+7. `make spread-cost`：每个事件的成本，报告各市值组的中位数。
 
-- 产出：`results/round2/prices_vendor.md`、`results/round2/cost.md`。
+- 产出：`results/round2/prices_vendor.md`、`cost_<数据集>.md`、`edgar8k_smid_full/reaction.{md,json}`。
 - 如果含退市股之后公告日反应的 IC 低于 0.15，停下汇报，不进入 R5。
 
 ### R5：预注册与选择期漂移
 
 1. `make speed-design`：用 2017–2019 年训练消化速度模型，按 16.1 节的规则在 2018–2019 年选定两步版本或简单版本。
-2. `make prereg-r2-draft`：生成 `docs/prereg_round2.md`，写明文本配置、编码器、训练集、信号版本、有没有 LLaMA3 次要规格、主标签 `drift_1_5`、基准、成本、判定门 2D 和 2E 的条件。**交用户确认，冻结并提交之后才能做下一步。**
+2. `make prereg-r2-draft`：生成 `docs/prereg_round2.md`，写明文本配置、编码器、训练集、信号版本、有没有 LLaMA3 次要规格、主标签 `drift_1_5`、基准、成本、判定门 2D 和 2E 的条件。**交用户确认，`make prereg-r2-freeze` 冻结并提交之后才能做下一步。**
 3. `make drift-selection`：2020–2023 年，一次出齐：
    - 主结果：毛价差、净价差、两种聚类的 t 值、95% 区间；
    - 对照回归；只用 `ret_d0`、只用 SUE、两者平均、三者平均四个对照；打乱文本 20 次；
@@ -1106,17 +1112,19 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
    - 对照组：同一信号在 S&P 500 上的结果，预期接近 0。
 4. 用另一套代码重算主结果。
 
-- 产出：`results/round2/selection.{md,json}`；试验台账更新。
+- 产出：`results/round2/edgar8k_smid_full/selection.{md,json}`；试验台账更新。
 - **判定门 2D，停下。**
 
 ### R6：确认期
 
-- `make confirm-r2`：只评估冻结的主规格一次，动用记录写入 `docs/prereg_round2.md` 并提交。
-- 主结果提交之后，次要结果另跑一次并标明。
-- **LLaMA3 次要规格**（只在 R1 触发、并已写进预注册时才做）：其他设置与主规格相同，只换编码器，中小盘文本要补嵌入。2024 年以后的新闻稿它没见过，所以测试是干净的；但它的回归用的是 2023 年 3 月之前的向量训练的，可能低估它。它的结果不改变 2E 的结论，只用来决定以后要不要换更强的模型。
+- `make confirm-r2`：只评估冻结的主规格一次，动用记录写入 `docs/prereg_round2.md` 并提交。选择期结果没提交，或 2D 没有通过时，命令会拒绝。
+- 主结果提交之后，`make confirm-r2-secondary` 出次要结果并标明。
+- **LLaMA3 次要规格**（只在 R1 触发、并已写进预注册时才做）：其他设置与主规格相同，只换编码器，中小盘文本要先用 `make embed-llama-smid` 补嵌入。2024 年以后的新闻稿它没见过，所以测试是干净的；但它的回归用的是 2023 年 3 月之前的向量训练的，可能低估它。它的结果不改变 2E 的结论，只用来决定以后要不要换更强的模型。
 - **判定门 2E，停下。**
 
 ### R7：组合回测与稳健性（2E 通过后）
+
+这一步的代码不在 K0–K7 里，2E 通过后再写。
 
 - 每日换仓的多空组合：持有 5 日为主，另报 1、20、60 日；等权与市值加权；单只权重不超过 2%，成交不超过 20 日平均成交额的 1%。
 - 报告净夏普、换手、最大回撤、可容纳资金；只做多的版本；对市场、规模、动量、`ret_d0` 组合的 alpha。
@@ -1182,15 +1190,15 @@ Qlib 里 `Ref(x, N)` 的 N 为正表示过去、为负表示未来。表达式�
 
 ## 24. 第二轮的产出清单
 
-- [ ] 用户确认第 23 节
-- [ ] K0–K7 代码与测试
+- [x] 用户确认第 23 节（2026-12-26）
+- [x] K0–K7 代码与单元测试（2026-12-26，本地；还没有在 Pod 上验证）
 - [ ] `results/round2/reaction_sp500.*`，`configs/text_r2.yaml`（2A）
-- [ ] `results/round2/ingest_smid.md`（2B）
-- [ ] `results/round2/reaction_smid.*`（2C）
-- [ ] `results/round2/prices_vendor.md`、`cost.md`
+- [ ] `results/round2/ingest_edgar8k_smid.md`（2B）
+- [ ] `results/round2/edgar8k_smid/reaction.*`（2C）
+- [ ] `results/round2/prices_vendor.md`、`cost_*.md`、`edgar8k_smid_full/reaction.*`
 - [ ] `docs/prereg_round2.md`，冻结并提交
-- [ ] `results/round2/selection.*`（2D）
-- [ ] `results/round2/confirm.*`（2E）
+- [ ] `results/round2/edgar8k_smid_full/selection.*`（2D）
+- [ ] `results/round2/edgar8k_smid_full/confirmation/*`（2E）
 - [ ] 组合回测与稳健性
 - [ ] `results/round2/summary.md`
 
@@ -1457,3 +1465,23 @@ C5 分两次交付：前五项（嵌入、词袋、聚合、Ridge、PCA）和 C4
 | E2 定稿后补一次 | 业绩导语加上 “announced today financial results for the … quarter”；附件首页是 “4Q21 Financial Highlights”，或目录里有 “Financial Summary 04 … Financial Statements 23” 的，算正式稿。多出 85 个事件（DLR 42、BAC 27、TSLA 16），其他事件不变 | 三家公司系统性漏判，定稿后才发现。用户同意后才改；依据只有文本。改之前已跑过一次读收益的校验，看到的只有全样本的峰值比例和 SCHW 的峰值分布，与这三家无关 |
 | E2 定稿后补第二次 | 没有财务表格、正文不足 4,000 字符、又写着 “will post / report … results” 的，不算正式稿，归为预告。11 个财季的正式稿换成后来的季报（TSLA 8、GPS 3），总数和其他事件不变 | 交付量快报和季度销售快报占了正式稿的位置，事件日早了约十天到四周。用户同意后才改；依据只有文本 |
 | E3 SUE 的 EPS | 绝对值达到 10,000 的 EPS 不用，取下一次申报的值 | 申报方把单位标成百万（HIG 的 0.86 写成 860,000）。SUE 只作对照，公式没有变 |
+
+## 附录 G：K0–K7 实现时与正文不同、或正文没有写明的地方（2026-12-26）
+
+| 位置 | 实现 | 原因 |
+| --- | --- | --- |
+| K1 | 中小盘分成两个数据集：`edgar8k_smid`（免费，只有存活公司）与 `edgar8k_smid_full`（含退市股），共用 EDGAR 原始缓存和嵌入目录 | 免费阶段的价格文件不能混进要看公告后收益的数据里；`survivor_only` 标记让代码能拒绝 |
+| K2 | “提交 8-K 的公司”按“季度初之前 365 天内提交过 8-K”判断；股价门槛用当时未按拆股调整的价格；同一公司留季度初 20 日成交额最高的一只；商品信托（SIC 6221）不算普通股 | 正文没有写明 |
+| K2 | 估计不出价差的事件直接用成本下限，个数写进报告 | 同上 |
+| K3 | 接入代码没有改动。它本来就按数据集的 CIK 名单和在池区间运行，只需换这两张表；所以 S&P 500 的输出与第一轮相同。中小盘数据集里的 `in_sp500` 列表示“当时在这个池里” | 改动越少，第一轮的结果越不会受影响 |
+| K4 | 基准的同组公司不足 5 家时，依次退到“同市值三分位”“整个股票池”，级别记在 `bench_level` | 有的行业在有的季度家数很少 |
+| K5 | 减历史与减同业的均值 μ 取 2015 年全部事件的平均 | 2015 年属于每个滚动窗口的训练期，对任何测试年都没有前视，也不用逐年重算 |
+| K6 | 第一季度断点用的上年第四季度分数，由**重新拟合之前**的模型打 | 重新拟合把那一年也放进了训练集，再给它打分就是样本内 |
+| K6 | 消化速度模型只用中小盘事件训练；拥挤度按两个数据集合起来、每份文档数一次。数据少时交叉验证可以选“所有公司速度相同”，这时两步版本与简单版本排序相同，按规则取简单版本 | 16.1 节只写了第一步合并训练 |
+| K7，R1 | T5（减同业）定义在 T4（减历史）之上，T4 没有保留时跳过 T5 | 减的是同业“减历史之后”的平均偏离 |
+| K7，2A | “打乱文本后接近 0”的判断：20 次打乱的平均 IC 绝对值不超过 0.01，且没有一次达到真实值。2C 用同样的条件 | 正文没有给数字 |
+| K7，R1 | 所有配置都从 2017 年起跑、从 2018 年起评价，2017 年只给后面的分组缩放当历史；换 2019 年版或 LLaMA3 时，2017–2019 年仍用 2013 年版 | 与 16.4 节“换用 2019 年版时”的规定一致 |
+| K7，2D | 两步版本下，打乱文本后速度常被截断到 0，信号全部相同、分不出组。这种情形按价差 0 计 | 等于模型决定不交易 |
+| K7，R5 | 冻结在选择期漂移检验之前。`make drift-selection` 要求预注册已冻结并提交；`make confirm-r2` 另外要求选择期结果已提交、2D 通过 | 2D 的结果在冻结之后才有，不能写进冻结的文件头 |
+| K7 | 小样本端到端用合成的公司、价格和新闻稿，不用真实数据。里面埋了已知的公告日反应和中小盘漂移，跑完核对判定门认得出来，标普 500 对照组没有 | 不提前看真实收益；真实格式由第一轮的 `make e2e-small` 和 R0 的标签核对覆盖 |
+| R7 | 组合回测的代码没有写 | K7 没有列它，而且要 2D、2E 都通过才用得上 |

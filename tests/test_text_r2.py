@@ -14,7 +14,7 @@ from infra import run_manifest
 from models import text_config as tc
 from text import novelty as nv
 from text.embed import CausalEncoder, TEXT_LEN, build_inputs, write_shard
-from text.embed_r2 import JOBS_SP500, coverage, jobs
+from text.embed_r2 import JOBS_SP500, coverage, jobs, llama_jobs
 
 GOOD = {"encoder": "pit4b_201312", "encoder_from_2020": "pit4b_201312", "text_type": "head2048", "history": True, "peers": False, "scales": True, "llama3_secondary": False}
 
@@ -44,6 +44,10 @@ def test_embedding_jobs_and_coverage(tmp_path):
     assert jobs("edgar8k_smid", GOOD | {"encoder_from_2020": "pit4b_201912"}) == [("pit4b_201312", "head2048"), ("pit4b_201912", "head2048")]
     with pytest.raises(SystemExit, match="text_r2.yaml"):
         jobs("edgar8k_smid", None)
+    assert llama_jobs("edgar8k_smid_full", GOOD | {"llama3_secondary": True}) == [("llama3_base", "head2048")]
+    for ds, c in (("edgar8k_smid_full", GOOD), ("edgar8k_smid", GOOD | {"llama3_secondary": True})):
+        with pytest.raises(SystemExit, match="only when R1 registered"):
+            llama_jobs(ds, c)
     d = tmp_path / "pit4b_201312/head2048"; d.mkdir(parents=True)
     write_shard(d / "part-00000.parquet", ["a", "x"], np.zeros((2, 4), dtype=np.float16)); (d / "_meta.json").write_text(json.dumps({"model_commit": "c", "tokens_per_sec_overall": 9}))
     assert coverage(tmp_path, {"a", "b"}, [("pit4b_201312", "head2048")]) == [{"model": "pit4b_201312", "text_type": "head2048", "documents": 2, "embedded": 1, "missing": 1, "revision": "c", "tokens_per_sec": 9}]

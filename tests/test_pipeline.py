@@ -19,7 +19,8 @@ from infra import e2e_small as e2e, run_manifest
 
 MAKE = (ROOT / "Makefile").read_text(encoding="utf-8")
 HELP = dict(re.findall(r"^([a-z0-9-]+):.*?## (.*)$", MAKE, re.M))
-SECTION8 = re.search(r"^## 8\..*?(?=^## 9\.)", (ROOT / "docs/plan.md").read_text(encoding="utf-8"), re.M | re.S)[0]
+PLAN = (ROOT / "docs/plan.md").read_text(encoding="utf-8")
+SECTION8, SECTION19 = (re.search(rf"^## {a}\..*?(?=^## {b}\.)", PLAN, re.M | re.S)[0] for a, b in ((8, 9), (19, 20)))
 
 
 # ---------------------------------------------------------------- Makefile 与计划
@@ -40,6 +41,18 @@ def test_every_labelled_target_is_mentioned_in_its_step():
             body = re.search(rf"^### {m[1]}：.*?(?=^### |\Z)", SECTION8, re.M | re.S)[0]
             assert f"make {target}" in body, f"{target} is labelled {m[1]} but the plan does not mention it there"
     assert set(HELP) == set(re.search(r"^\.PHONY:(.*?)\n\n", MAKE, re.M | re.S)[1].replace("\\", " ").split())
+
+
+def test_round_two_steps_match_section_19():
+    steps = {m[1]: m[0] for m in re.finditer(r"^### (R\d)：.*?(?=^### |\Z)", SECTION19, re.M | re.S)}
+    assert set(steps) == {f"R{i}" for i in range(9)}
+    for step, text in steps.items():
+        for t in set(re.findall(r"`make ([a-z0-9-]+)", text)):
+            assert t in HELP, f"{step}: make {t} does not exist"
+    for target, text in HELP.items():
+        m = re.search(r"\b(R\d) · ", text)
+        if m:
+            assert f"make {target}`" in steps[m[1]], f"{target} is labelled {m[1]} but the plan does not mention it there"
 
 
 # ---------------------------------------------------------------- 分段脚本
@@ -71,6 +84,21 @@ def test_a_stage_runs_its_targets_in_order_and_stops_at_a_failure(repo):
     p, calls = stage("e5", fail="leak-check")
     assert p.returncode != 0 and calls[-1] == "leak-check"                                              # 泄漏检查不过，就不做选择期评估
     assert stage("e6")[0].returncode == 2 and stage("e6")[1] == []                                      # 确认期的命令不串
+
+
+def test_round_two_stages_choose_their_data_set(repo):
+    r, ws, stage = repo
+    assert stage("r1")[1] == ["embed-pit-sp500", "reaction-ablation"] and stage("r5")[1] == ["speed-design", "prereg-r2-draft"]
+    assert stage("r2a")[1] == ["universe-smid-free", "prices-smid-free", "pool-smid"] and stage("r2b")[1] == ["edgar-index", "edgar-download", "edgar-parse"]
+    f = ws / "data/round2/edgar8k_smid/quarters.parquet"; f.parent.mkdir(parents=True); f.touch()
+    assert stage("r2a")[1] == ["universe-smid-free", "prices-smid-free"] and stage("r4a")[1][0] == "pool-smid"               # 免费版的股票池不会让付费版跳过
+    p, calls = stage("r3")
+    assert p.returncode != 0 and calls == [] and "gate 2B has not been passed" in p.stderr
+    g = r / "results/round2/edgar8k_smid/gate_2b.json"; g.parent.mkdir(parents=True)
+    for ok, want in ((False, []), (True, ["embed-pit-smid", "reaction-smid"])):
+        g.write_text(json.dumps({"passed": {"coverage": True, "parsed": ok}})); subprocess.run(["git", "-C", str(r), "add", "-A"], check=True); subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "g"], check=True)
+        assert stage("r3")[1] == want
+    assert stage("r6")[0].returncode == 2
 
 
 def test_finished_steps_are_skipped(repo):
